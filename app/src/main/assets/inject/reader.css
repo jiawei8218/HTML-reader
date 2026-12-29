@@ -78,3 +78,43 @@ pre,
   ::highlight(reader-c2) { background-color: rgba(111, 168, 245, 0.32); }
   ::highlight(reader-c3) { background-color: rgba(240, 140, 180, 0.32); }
 }
+
+/* 文档内搜索：其余命中淡黄，当前命中用不透明的橙并压深文字，
+   和标注高亮叠在一起时也能一眼认出当前位置 */
+::highlight(reader-search) {
+  background-color: rgba(255, 214, 102, 0.5);
+}
+
+::highlight(reader-search-current) {
+  background-color: rgba(255, 138, 0, 0.9);
+  color: #1a1a1a;
+}
+
+/* ---------------- 阅读主题 ----------------
+ * 深色和护眼都用滤镜整页转换：书库里的 HTML 来自各种生成器，
+ * inline style 满天飞，逐个选择器改颜色必然漏，滤镜能一次覆盖正文、
+ * 表格、代码块和图表。图片先反相再反相回去，保住原色。
+ * 属性由 outline.js 的 __reader.setTheme 写到 <html> 上。
+ */
+
+html[data-reader-theme="light"] {
+  background-color: #ffffff;
+}
+
+html[data-reader-theme="dark"] {
+  /* invert(0.9) 而不是 1：纯白背景会变成 #1a1c20，比纯黑柔和 */
+  filter: invert(0.9) hue-rotate(180deg);
+  background-color: #ffffff;
+}
+
+html[data-reader-theme="dark"] img,
+html[data-reader-theme="dark"] video,
+html[data-reader-theme="dark"] picture,
+html[data-reader-theme="dark"] iframe {
+  filter: invert(1) hue-rotate(180deg);
+}
+
+html[data-reader-theme="sepia"] {
+  filter: sepia(0.42) brightness(0.97) contrast(0.95);
+  background-color: #ffffff;
+}

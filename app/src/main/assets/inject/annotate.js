@@ -86,10 +86,13 @@
 
   function rangeOf(start, length) {
     var entry = nodeAtOffset(start);
-    var endEntry = nodeAtOffset(start + length);
-    if (!entry || !endEntry) return null;
+    if (!entry) return null;
+    var endPos = start + length;                       // 选区右端点（不含）
+    // 用最后一个字符反查结尾节点，避免边界处落到下一节点的 offset 0
+    var endEntry = nodeAtOffset(Math.max(start, endPos - 1));
+    if (!endEntry) return null;
     var aOff = Math.min(start - entry.start, entry.node.nodeValue.length);
-    var bOff = Math.min(start + length - endEntry.start, endEntry.node.nodeValue.length);
+    var bOff = Math.min(endPos - endEntry.start, endEntry.node.nodeValue.length);
     try {
       var r = document.createRange();
       r.setStart(entry.node, aOff);
@@ -133,7 +136,10 @@
     var supported = !!(window.CSS && CSS.highlights && typeof Highlight === 'function');
     if (!supported) return;   // 老 WebView 上退化成「只有列表，没有高亮」
 
-    CSS.highlights.clear();
+    // 只清自己 4 个色桶：CSS.highlights 是全局注册表，
+    // clear() 会连带把文档内搜索的高亮一起抹掉
+    for (var c = 0; c < 4; c++) CSS.highlights.delete('reader-c' + c);
+
     var buckets = {};
 
     for (var i = 0; i < anns.length; i++) {

@@ -1,5 +1,7 @@
 package com.example.htmlreader
 
+import android.content.Context
+import android.content.res.Configuration
 import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,6 +40,12 @@ data class DocEntry(
     }
 }
 
+/** 书库排序方式 */
+enum class LibrarySort(val label: String) {
+    RECENT("最近阅读"),
+    NAME("按名称"),
+}
+
 /** 大纲节点 */
 data class OutlineNode(
     val id: String,
@@ -61,6 +69,16 @@ class ReaderState {
     var selection by mutableStateOf<SelectionDraft?>(null)
     var editing by mutableStateOf<AnnotationEntity?>(null)
 
+    /** 文档内搜索的命中情况，由注入脚本回传 */
+    var searchTotal by mutableStateOf(0)
+    var searchIndex by mutableStateOf(-1)
+
+    /** 命中数撞到脚本上限，界面上的计数要加个「+」 */
+    var searchCapped by mutableStateOf(false)
+
+    /** 整篇阅读进度 0..1，顶部进度条用 */
+    var overall by mutableStateOf(0f)
+
     /** 待恢复的阅读位置，页面就绪后消费掉 */
     var pendingRestore by mutableStateOf<Pair<String, Float>?>(null)
 
@@ -68,6 +86,41 @@ class ReaderState {
     var lastHeadingText: String? = null
     var lastRatio: Float = 0f
 }
+
+/**
+ * 阅读主题。AUTO 跟随系统，SEPIA 是暖色护眼。
+ * 深色和护眼都靠 CSS 滤镜整页转换 —— 书库里是各种渠道生成的 HTML，
+ * 逐个选择器改颜色覆盖不全，滤镜能连图表、代码块、表格一起处理。
+ */
+enum class ReaderTheme(val label: String) {
+    AUTO("跟随系统"),
+    LIGHT("浅色"),
+    DARK("深色"),
+    SEPIA("护眼"),
+    ;
+
+    /** 页面上的 data-reader-theme 值，AUTO 在这一层就解析成实际主题 */
+    fun cssName(systemDark: Boolean): String = when (this) {
+        AUTO -> if (systemDark) "dark" else "light"
+        LIGHT -> "light"
+        DARK -> "dark"
+        SEPIA -> "sepia"
+    }
+
+    fun isDark(systemDark: Boolean): Boolean = cssName(systemDark) == "dark"
+
+    /** WebView 控件底色，补上滤镜覆盖不到的区域，避免切换和加载时闪白 */
+    fun windowBackground(systemDark: Boolean): Int = when (cssName(systemDark)) {
+        "dark" -> 0xFF1A1C20.toInt()
+        "sepia" -> 0xFFF3E7C9.toInt()
+        else -> 0xFFFFFFFF.toInt()
+    }
+}
+
+/** 系统深色模式。直接读资源配置，WebView 加载时也能拿到当前值 */
+fun Context.systemInDark(): Boolean =
+    (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+        Configuration.UI_MODE_NIGHT_YES
 
 /** 页面里当前选中的一段文字 */
 data class SelectionDraft(

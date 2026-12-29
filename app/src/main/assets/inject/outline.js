@@ -103,14 +103,39 @@
     })
   });
 
-  /* ---------- 4. 上报当前位置（章节 id + 章节内百分比） ---------- */
+  /* ---------- 4. 上报当前位置（章节 id + 章节内百分比 + 整篇进度） ---------- */
   var lastId = null;
   var lastSentAt = 0;
+  var trailTimer = null;
+
+  function overallRatio() {
+    var st = scrollTop();
+    var viewport = isViewport ? window.innerHeight : root.clientHeight;
+    var maxScroll = Math.max(1, root.scrollHeight - viewport);
+    return Math.max(0, Math.min(1, st / maxScroll));
+  }
 
   function report() {
-    if (!headings.length) return;
-
     var st = scrollTop();
+    var overall = overallRatio();
+
+    var now = Date.now();
+
+    if (!headings.length) {
+      // 没有标题的文档记不了章节，但整篇进度条还得动
+      if (now - lastSentAt > 600) {
+        lastSentAt = now;
+        post({
+          type: 'position',
+          id: '',
+          text: '',
+          ratio: 0,
+          overall: Math.round(overall * 1000) / 1000
+        });
+      }
+      return;
+    }
+
     var index = -1;
     for (var i = headings.length - 1; i >= 0; i--) {
       if (offsetOf(headings[i]) <= st + 120) {
@@ -127,17 +152,26 @@
     var ratio = end > start ? (st - start) / (end - start) : 0;
     ratio = Math.max(0, Math.min(1, ratio));
 
-    var now = Date.now();
-    if (cur.id !== lastId || now - lastSentAt > 600) {
-      lastId = cur.id;
-      lastSentAt = now;
-      post({
-        type: 'position',
-        id: cur.id,
-        text: (cur.innerText || cur.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60),
-        ratio: Math.round(ratio * 1000) / 1000
-      });
+    if (cur.id === lastId && now - lastSentAt <= 600) {
+      // 节流中：补一次尾随上报，保证停手后的最终位置不丢
+      if (!trailTimer) {
+        trailTimer = setTimeout(function () {
+          trailTimer = null;
+          report();
+        }, 620);
+      }
+      return;
     }
+
+    lastId = cur.id;
+    lastSentAt = now;
+    post({
+      type: 'position',
+      id: cur.id,
+      text: (cur.innerText || cur.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60),
+      ratio: Math.round(ratio * 1000) / 1000,
+      overall: Math.round(overall * 1000) / 1000
+    });
   }
 
   var pending = false;
@@ -157,6 +191,16 @@
 
   /* ---------- 5. 供 Kotlin 侧调用 ---------- */
   window.__reader = {
+    /** 切换主题。只改根元素上的属性，样式全在 reader.css 里 */
+    setTheme: function (name) {
+      var html = document.documentElement;
+      if (!html) return;
+      if (name) {
+        html.setAttribute('data-reader-theme', name);
+      } else {
+        html.removeAttribute('data-reader-theme');
+      }
+    },
     goto: function (id) {
       var el = document.getElementById(id);
       if (!el) return;

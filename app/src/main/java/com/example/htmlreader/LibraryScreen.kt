@@ -19,12 +19,17 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -45,6 +50,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.htmlreader.data.DocProgress
+import java.text.Collator
+import java.util.Locale
 import kotlin.math.roundToInt
 
 @Composable
@@ -63,6 +70,9 @@ fun LibraryScreen(
         onQueryChange = { query = it },
         hasFolder = vm.folderUri != null,
         scanning = vm.scanning,
+        sort = vm.sort,
+        onSortChange = { vm.useSort(it) },
+        onCleanOrphans = { vm.cleanOrphans() },
         onPickFolder = onPickFolder,
         onRefresh = { vm.rescan() },
         onOpen = onOpen,
@@ -83,10 +93,21 @@ fun LibraryContent(
     onQueryChange: (String) -> Unit,
     hasFolder: Boolean,
     scanning: Boolean,
+    sort: LibrarySort,
+    onSortChange: (LibrarySort) -> Unit,
+    onCleanOrphans: () -> Unit,
     onPickFolder: () -> Unit,
     onRefresh: () -> Unit,
     onOpen: (DocEntry) -> Unit,
 ) {
+    var menuOpen by remember { mutableStateOf(false) }
+
+    // 有进度或标注、但文件已经从书库消失的条目数
+    val staleCount = remember(docs, progress, annotationCounts) {
+        val alive = docs.mapTo(HashSet()) { it.path }
+        (progress.keys + annotationCounts.keys).count { it !in alive }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -95,6 +116,55 @@ fun LibraryContent(
                     if (hasFolder) {
                         IconButton(onClick = onRefresh) {
                             Icon(Icons.Filled.Refresh, contentDescription = "重新扫描")
+                        }
+                    }
+                    Box {
+                        IconButton(onClick = { menuOpen = true }) {
+                            Icon(Icons.Filled.MoreVert, contentDescription = "更多")
+                        }
+                        DropdownMenu(
+                            expanded = menuOpen,
+                            onDismissRequest = { menuOpen = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("更换文件夹") },
+                                onClick = {
+                                    menuOpen = false
+                                    onPickFolder()
+                                },
+                            )
+                            if (hasFolder) {
+                                HorizontalDivider()
+                                LibrarySort.entries.forEach { option ->
+                                    DropdownMenuItem(
+                                        text = { Text("排序：${option.label}") },
+                                        trailingIcon = {
+                                            if (option == sort) {
+                                                Icon(Icons.Filled.Check, contentDescription = null)
+                                            }
+                                        },
+                                        onClick = {
+                                            menuOpen = false
+                                            onSortChange(option)
+                                        },
+                                    )
+                                }
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (staleCount > 0) "清理失效记录（$staleCount）"
+                                            else "清理失效记录"
+                                        )
+                                    },
+                                    // 书库为空时清空无从谈起；没有失效记录时也不必点
+                                    enabled = staleCount > 0 && docs.isNotEmpty(),
+                                    onClick = {
+                                        menuOpen = false
+                                        onCleanOrphans()
+                                    },
+                                )
+                            }
                         }
                     }
                 },
@@ -127,6 +197,7 @@ fun LibraryContent(
                     annotationCounts = annotationCounts,
                     query = query,
                     onQueryChange = onQueryChange,
+                    sort = sort,
                     onOpen = onOpen,
                 )
             }
@@ -141,10 +212,14 @@ private fun LibraryGrid(
     annotationCounts: Map<String, Int>,
     query: String,
     onQueryChange: (String) -> Unit,
+    sort: LibrarySort,
     onOpen: (DocEntry) -> Unit,
 ) {
+    // 中文标题按拼音排要靠 Collator，构造有开销，缓存一份
+    val collator = remember { Collator.getInstance(Locale.CHINA) }
+
     // 最近读过的排前面，没读过的按路径排 —— 几百篇的时候这个顺序最有用
-    val visible = remember(docs, progress, query) {
+    val visible = remember(docs, progress, query, sort) {
         val keyword = query.trim()
         val filtered = if (keyword.isEmpty()) {
             docs
@@ -154,10 +229,17 @@ private fun LibraryGrid(
                     it.path.contains(keyword, ignoreCase = true)
             }
         }
-        filtered.sortedWith(
-            compareByDescending<DocEntry> { progress[it.path]?.updatedAt ?: 0L }
-                .thenBy { it.path.lowercase() }
-        )
+        when (sort) {
+            LibrarySort.RECENT -> filtered.sortedWith(
+                compareByDescending<DocEntry> { progress[it.path]?.updatedAt ?: 0L }
+                    .thenBy { it.path.lowercase() }
+            )
+
+            LibrarySort.NAME -> filtered.sortedWith(Comparator { a, b ->
+                val byTitle = collator.compare(a.display, b.display)
+                if (byTitle != 0) byTitle else a.path.compareTo(b.path)
+            })
+        }
     }
 
     val latest = remember(docs, progress) {

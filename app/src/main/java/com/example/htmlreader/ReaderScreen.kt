@@ -5,12 +5,16 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
 import android.view.ViewGroup
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,12 +32,19 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -41,6 +52,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -61,9 +73,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -74,12 +90,13 @@ import androidx.webkit.WebViewClientCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.example.htmlreader.data.AnnotationEntity
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
 /** 内屏大纲栏宽度。展开后正文还剩 ~550 CSS px，中文约 34 字/行，读起来正好 */
-private val OutlineWidth = 300.dp
+internal val OutlineWidth = 300.dp
 
 /** 窗口宽度到这个值就走双栏。Material 的 Expanded 断点是 840，这里放宽以免误差导致不触发 */
 private const val DualPaneMinWidthDp = 720
@@ -87,7 +104,7 @@ private const val DualPaneMinWidthDp = 720
 private const val BRIDGE_NAME = "ReaderBridge"
 
 /** 标注颜色，下标必须和 reader.css 里的 reader-c0..c3 对应 */
-private val NoteColors = listOf(
+internal val NoteColors = listOf(
     Color(0xFFF6C445),
     Color(0xFF6FD08C),
     Color(0xFF6FA8F5),
@@ -107,12 +124,22 @@ fun ReaderScreen(doc: DocEntry, vm: ReaderViewModel, onBack: () -> Unit) {
 
     var tocOpen by remember { mutableStateOf(false) }
     var annoOpen by remember { mutableStateOf(false) }
-    var menuOpen by remember { mutableStateOf(false) }
+    var searchOpen by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+
+    // 读一次系统深色状态：AUTO 主题据此解析
+    val systemDark = isSystemInDarkTheme()
 
     // 关键：WebView 只创建一次。折叠/展开只改布局，不重建实例，
     // 否则滚动位置、注入脚本、标注高亮全部丢失。
     val webView = remember(doc.path) {
-        createReaderWebView(context, doc, state) { id, text, ratio ->
+        createReaderWebView(
+            context = context,
+            doc = doc,
+            state = state,
+            // 页面加载完成时才读取，拿到的一定是当时最新的主题
+            themeProvider = { vm.theme.cssName(context.systemInDark()) },
+        ) { id, text, ratio ->
             vm.saveProgress(doc.path, id, text, ratio)
         }
     }
@@ -154,6 +181,42 @@ fun ReaderScreen(doc: DocEntry, vm: ReaderViewModel, onBack: () -> Unit) {
         webView.settings.textZoom = vm.textZoom
     }
 
+    // 主题切换：先换控件底色（滤镜盖不到的地方），再通知页面改根属性
+    LaunchedEffect(vm.theme, systemDark) {
+        webView.setBackgroundColor(vm.theme.windowBackground(systemDark))
+        webView.evaluateJavascript(
+            "window.__reader && __reader.setTheme('${vm.theme.cssName(systemDark)}')",
+            null,
+        )
+    }
+
+    // 文档内搜索：输入停 200ms 再下发，避免每个按键都全文扫一遍
+    LaunchedEffect(searchOpen, searchQuery, state.pageReady) {
+        if (!state.pageReady) return@LaunchedEffect
+        if (!searchOpen || searchQuery.isBlank()) {
+            webView.evaluateJavascript("window.__reader && __reader.searchClear()", null)
+            return@LaunchedEffect
+        }
+        delay(200)
+        val term = JSONObject.quote(searchQuery)
+        webView.evaluateJavascript("window.__reader && __reader.search($term)", null)
+    }
+
+    fun searchStep(delta: Int) {
+        webView.evaluateJavascript("window.__reader && __reader.searchStep($delta)", null)
+    }
+
+    fun closeSearch() {
+        searchOpen = false
+        searchQuery = ""
+        state.searchTotal = 0
+        state.searchIndex = -1
+        state.searchCapped = false
+        webView.evaluateJavascript("window.__reader && __reader.searchClear()", null)
+    }
+
+    BackHandler(enabled = searchOpen) { closeSearch() }
+
     LaunchedEffect(dual) {
         // 布局切换后按「章节 + 章节内百分比」恢复，避免按像素恢复错位
         val anchor = state.lastHeadingId ?: return@LaunchedEffect
@@ -182,58 +245,19 @@ fun ReaderScreen(doc: DocEntry, vm: ReaderViewModel, onBack: () -> Unit) {
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = doc.display,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-                    }
-                },
-                actions = {
-                    IconButton(onClick = { annoOpen = true }) {
-                        Icon(Icons.Filled.Edit, contentDescription = "标注")
-                    }
-                    if (!dual) {
-                        IconButton(onClick = { tocOpen = true }) {
-                            Icon(Icons.AutoMirrored.Filled.List, contentDescription = "目录")
-                        }
-                    }
-                    Box {
-                        IconButton(onClick = { menuOpen = true }) {
-                            Icon(Icons.Filled.MoreVert, contentDescription = "更多")
-                        }
-                        DropdownMenu(
-                            expanded = menuOpen,
-                            onDismissRequest = { menuOpen = false },
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text("字号 ${vm.textZoom}%") },
-                                onClick = { },
-                                enabled = false,
-                            )
-                            DropdownMenuItem(
-                                text = { Text("放大字号") },
-                                onClick = {
-                                    vm.adjustZoom(10)
-                                    menuOpen = false
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("缩小字号") },
-                                onClick = {
-                                    vm.adjustZoom(-10)
-                                    menuOpen = false
-                                },
-                            )
-                        }
-                    }
-                },
+            ReaderTopBar(
+                title = doc.display,
+                dual = dual,
+                textZoom = vm.textZoom,
+                theme = vm.theme,
+                progress = state.overall,
+                onBack = onBack,
+                onSearch = { searchOpen = true },
+                onAnnotations = { annoOpen = true },
+                onToc = { tocOpen = true },
+                onZoomIn = { vm.adjustZoom(10) },
+                onZoomOut = { vm.adjustZoom(-10) },
+                onTheme = { vm.useTheme(it) },
             )
         }
     ) { padding ->
@@ -272,6 +296,22 @@ fun ReaderScreen(doc: DocEntry, vm: ReaderViewModel, onBack: () -> Unit) {
                         state.selection = null
                         webView.evaluateJavascript("window.__reader && __reader.clearSelection()", null)
                     },
+                )
+            }
+
+            if (searchOpen) {
+                DocSearchBar(
+                    query = searchQuery,
+                    onQueryChange = { searchQuery = it },
+                    total = state.searchTotal,
+                    index = state.searchIndex,
+                    capped = state.searchCapped,
+                    onPrev = { searchStep(-1) },
+                    onNext = { searchStep(1) },
+                    onClose = { closeSearch() },
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(start = if (dual) OutlineWidth else 0.dp),
                 )
             }
         }
@@ -340,8 +380,112 @@ fun ReaderScreen(doc: DocEntry, vm: ReaderViewModel, onBack: () -> Unit) {
 
 /* ---------------- 子组件 ---------------- */
 
+/**
+ * 阅读页顶栏：标题、操作按钮、主题/字号菜单，以及紧贴下沿的整篇进度细条。
+ * 抽成独立组件，界面截图测试也能直接渲染它，保证截图和线上长一个样。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun OutlinePane(
+internal fun ReaderTopBar(
+    title: String,
+    dual: Boolean,
+    textZoom: Int,
+    theme: ReaderTheme,
+    progress: Float,
+    onBack: () -> Unit,
+    onSearch: () -> Unit,
+    onAnnotations: () -> Unit,
+    onToc: () -> Unit,
+    onZoomIn: () -> Unit,
+    onZoomOut: () -> Unit,
+    onTheme: (ReaderTheme) -> Unit,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+
+    Column {
+        TopAppBar(
+            title = {
+                Text(
+                    text = title,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+            navigationIcon = {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                }
+            },
+            actions = {
+                IconButton(onClick = onSearch) {
+                    Icon(Icons.Filled.Search, contentDescription = "搜索正文")
+                }
+                IconButton(onClick = onAnnotations) {
+                    Icon(Icons.Filled.Edit, contentDescription = "标注")
+                }
+                if (!dual) {
+                    IconButton(onClick = onToc) {
+                        Icon(Icons.AutoMirrored.Filled.List, contentDescription = "目录")
+                    }
+                }
+                Box {
+                    IconButton(onClick = { menuOpen = true }) {
+                        Icon(Icons.Filled.MoreVert, contentDescription = "更多")
+                    }
+                    DropdownMenu(
+                        expanded = menuOpen,
+                        onDismissRequest = { menuOpen = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("字号 ${textZoom}%") },
+                            onClick = { },
+                            enabled = false,
+                        )
+                        DropdownMenuItem(
+                            text = { Text("放大字号") },
+                            onClick = {
+                                onZoomIn()
+                                menuOpen = false
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("缩小字号") },
+                            onClick = {
+                                onZoomOut()
+                                menuOpen = false
+                            },
+                        )
+                        HorizontalDivider()
+                        ReaderTheme.entries.forEach { option ->
+                            DropdownMenuItem(
+                                text = { Text(option.label) },
+                                trailingIcon = {
+                                    if (theme == option) {
+                                        Icon(Icons.Filled.Check, contentDescription = null)
+                                    }
+                                },
+                                onClick = {
+                                    onTheme(option)
+                                    menuOpen = false
+                                },
+                            )
+                        }
+                    }
+                }
+            },
+        )
+        // 整篇阅读进度贴在顶栏下沿，2dp 的细条不抢正文空间
+        LinearProgressIndicator(
+            progress = { progress },
+            modifier = Modifier.fillMaxWidth().height(2.dp),
+            color = MaterialTheme.colorScheme.primary,
+            trackColor = MaterialTheme.colorScheme.surfaceVariant,
+        )
+    }
+}
+
+@Composable
+internal fun OutlinePane(
     state: ReaderState,
     modifier: Modifier = Modifier,
     onPick: (String) -> Unit,
@@ -394,7 +538,103 @@ private fun OutlinePane(
 }
 
 @Composable
-private fun SelectionBar(
+internal fun DocSearchBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    total: Int,
+    index: Int,
+    capped: Boolean,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        // 打开就弹键盘；个别机型焦点还没挂上，晚一帧再试不会出错
+        runCatching { focusRequester.requestFocus() }
+    }
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        shape = RoundedCornerShape(14.dp),
+        tonalElevation = 3.dp,
+        shadowElevation = 6.dp,
+        color = MaterialTheme.colorScheme.surface,
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 14.dp, end = 2.dp).height(52.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Icons.Filled.Search,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(Modifier.width(10.dp))
+            BasicTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                modifier = Modifier.weight(1f).focusRequester(focusRequester),
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                    color = MaterialTheme.colorScheme.onSurface,
+                ),
+                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { onNext() }),
+                decorationBox = { inner ->
+                    Box(contentAlignment = Alignment.CenterStart) {
+                        if (query.isEmpty()) {
+                            Text(
+                                text = "搜索正文",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        inner()
+                    }
+                },
+            )
+            if (query.isNotEmpty()) {
+                Text(
+                    text = searchCounterText(total, index, capped),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (total == 0) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 1,
+                    modifier = Modifier.padding(start = 8.dp),
+                )
+                IconButton(onClick = onPrev, enabled = total > 0) {
+                    Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "上一个")
+                }
+                IconButton(onClick = onNext, enabled = total > 0) {
+                    Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "下一个")
+                }
+            }
+            IconButton(onClick = onClose) {
+                Icon(Icons.Filled.Close, contentDescription = "关闭搜索")
+            }
+        }
+    }
+}
+
+private fun searchCounterText(total: Int, index: Int, capped: Boolean): String = when {
+    total == 0 -> "无结果"
+    else -> buildString {
+        append(index.coerceAtLeast(0) + 1).append('/').append(total)
+        if (capped) append('+')
+    }
+}
+
+@Composable
+internal fun SelectionBar(
     modifier: Modifier = Modifier,
     onPickColor: (Int) -> Unit,
     onNote: () -> Unit,
@@ -604,6 +844,7 @@ private fun createReaderWebView(
     context: Context,
     doc: DocEntry,
     state: ReaderState,
+    themeProvider: () -> String,
     onPosition: (String, String, Float) -> Unit,
 ): WebView {
     val loader = WebViewAssetLoader.Builder()
@@ -613,6 +854,7 @@ private fun createReaderWebView(
     val css = readAsset(context, "inject/reader.css")
     val outlineJs = readAsset(context, "inject/outline.js")
     val annotateJs = readAsset(context, "inject/annotate.js")
+    val searchJs = readAsset(context, "inject/search.js")
 
     val webView = WebView(context).apply {
         settings.apply {
@@ -627,6 +869,13 @@ private fun createReaderWebView(
             useWideViewPort = false
             loadWithOverviewMode = false
             mediaPlaybackRequiresUserGesture = false
+            // 深色由我们自己的滤镜负责，关掉 WebView 的自动反色，否则会叠两层
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                isAlgorithmicDarkeningAllowed = false
+            } else {
+                @Suppress("DEPRECATION")
+                forceDark = WebSettings.FORCE_DARK_OFF
+            }
         }
         setBackgroundColor(android.graphics.Color.WHITE)
     }
@@ -662,17 +911,26 @@ private fun createReaderWebView(
             state.outline = emptyList()
             state.activeId = null
             state.pageReady = false
+            // 新页面里的脚本状态是全新的，搜索计数先归零
+            state.searchTotal = 0
+            state.searchIndex = -1
+            state.searchCapped = false
         }
 
         override fun onPageFinished(view: WebView, url: String) {
-            // DOM 就绪后依次注入：排版兜底 → 大纲 → 标注
+            // DOM 就绪后依次注入：主题 → 排版兜底 → 大纲 → 标注 → 搜索
             val snippet = buildString {
                 append("(function(){var s=document.createElement('style');s.id='__reader_css';")
                 append("s.textContent=")
                 append(JSONObject.quote(css))
-                append(";(document.head||document.documentElement).appendChild(s);})();")
+                append(";(document.head||document.documentElement).appendChild(s);")
+                // 在首帧就带上主题，避免先白闪一下再变深
+                append("document.documentElement.setAttribute('data-reader-theme',")
+                append(JSONObject.quote(themeProvider()))
+                append(");})();")
                 append(outlineJs)
                 append(annotateJs)
+                append(searchJs)
             }
             view.evaluateJavascript(snippet, null)
         }
@@ -716,6 +974,10 @@ private fun onBridgeMessage(
             }
 
             "position" -> {
+                // 整篇进度独立于章节，没有标题的文档也要能更新进度条
+                state.overall = json.optDouble("overall", 0.0)
+                    .toFloat()
+                    .coerceIn(0f, 1f)
                 val id = json.optString("id")
                 if (id.isNotEmpty()) {
                     val text = json.optString("text")
@@ -749,6 +1011,12 @@ private fun onBridgeMessage(
             "annotationTap" -> {
                 val id = json.optLong("id", -1L)
                 state.annotations.firstOrNull { it.id == id }?.let { state.editing = it }
+            }
+
+            "search" -> {
+                state.searchTotal = json.optInt("total", 0)
+                state.searchIndex = json.optInt("index", -1)
+                state.searchCapped = json.optBoolean("capped", false)
             }
         }
     }

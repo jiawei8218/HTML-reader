@@ -3,4 +3,6 @@ plugins {
     id("org.jetbrains.kotlin.android") version "2.0.21" apply false
     id("org.jetbrains.kotlin.plugin.compose") version "2.0.21" apply false
     id("com.google.devtools.ksp") version "2.0.21-1.0.25" apply false
+    // 界面截图：用 layoutlib 离屏渲染真实 Compose，不依赖模拟器
+    id("app.cash.paparazzi") version "1.3.5" apply false
 }

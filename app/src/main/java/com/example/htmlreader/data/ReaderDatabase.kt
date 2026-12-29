@@ -83,6 +83,19 @@ interface ReaderDao {
 
     @Query("SELECT COUNT(*) FROM annotation WHERE docPath = :path")
     suspend fun countOf(path: String): Int
+
+    /** 清理失效记录：书库里已经不存在这些文档时，把对应进度删掉 */
+    @Query("DELETE FROM doc_progress WHERE path NOT IN (:paths)")
+    suspend fun deleteProgressNotIn(paths: List<String>)
+
+    @Query("DELETE FROM annotation WHERE docPath NOT IN (:paths)")
+    suspend fun deleteAnnotationsNotIn(paths: List<String>)
+
+    @Query("DELETE FROM doc_progress")
+    suspend fun clearProgress()
+
+    @Query("DELETE FROM annotation")
+    suspend fun clearAnnotations()
 }
 
 @Database(

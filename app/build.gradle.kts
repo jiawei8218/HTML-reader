@@ -3,6 +3,8 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("com.google.devtools.ksp")
+    // 界面截图（Paparazzi 离屏渲染）
+    id("app.cash.paparazzi")
 }
 
 android {
@@ -13,8 +15,8 @@ android {
         applicationId = "com.example.htmlreader"
         minSdk = 30
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.1.1"
+        versionCode = 10
+        versionName = "1.0"
     }
 
     // 固定签名库 reader.jks 不入库（见 .gitignore）。
@@ -81,4 +83,6 @@ dependencies {
     ksp("androidx.room:room-compiler:2.6.1")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
+
+    testImplementation("junit:junit:4.13.2")
 }

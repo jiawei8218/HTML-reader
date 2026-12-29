@@ -41,6 +41,22 @@ class ReaderViewModel(app: Application) : AndroidViewModel(app) {
     var textZoom by mutableStateOf(prefs.getInt(KEY_ZOOM, 100))
         private set
 
+    /** 阅读主题，默认跟随系统 */
+    var theme by mutableStateOf(
+        prefs.getString(KEY_THEME, null)
+            ?.let { saved -> runCatching { ReaderTheme.valueOf(saved) }.getOrNull() }
+            ?: ReaderTheme.AUTO
+    )
+        private set
+
+    /** 书库排序方式，默认最近阅读在前 */
+    var sort by mutableStateOf(
+        prefs.getString(KEY_SORT, null)
+            ?.let { saved -> runCatching { LibrarySort.valueOf(saved) }.getOrNull() }
+            ?: LibrarySort.RECENT
+    )
+        private set
+
     /** path → 上次落库时间，用来做写入节流 */
     private val lastSavedAt = HashMap<String, Long>()
 
@@ -95,6 +111,30 @@ class ReaderViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /* ---------------- 书库管理 ---------------- */
+
+    fun useSort(next: LibrarySort) {
+        sort = next
+        prefs.edit().putString(KEY_SORT, next.name).apply()
+    }
+
+    /**
+     * 清理失效记录：DB 里还留着进度和标注，但文档已经不在当前书库（被删或换了文件夹）。
+     * 只删除 book 里找不到的 path，其余记录原样保留。
+     */
+    fun cleanOrphans() {
+        val paths = docs.map { it.path }
+        viewModelScope.launch(Dispatchers.IO) {
+            if (paths.isEmpty()) {
+                dao.clearProgress()
+                dao.clearAnnotations()
+            } else {
+                dao.deleteProgressNotIn(paths)
+                dao.deleteAnnotationsNotIn(paths)
+            }
+        }
+    }
+
     /* ---------------- 进度 ---------------- */
 
     suspend fun progressOf(path: String): DocProgress? = withContext(Dispatchers.IO) {
@@ -144,6 +184,11 @@ class ReaderViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putInt(KEY_ZOOM, textZoom).apply()
     }
 
+    fun useTheme(next: ReaderTheme) {
+        theme = next
+        prefs.edit().putString(KEY_THEME, next.name).apply()
+    }
+
     /* ---------------- 标注 ---------------- */
 
     suspend fun annotationsOf(path: String): List<AnnotationEntity> = withContext(Dispatchers.IO) {
@@ -185,5 +230,7 @@ class ReaderViewModel(app: Application) : AndroidViewModel(app) {
         const val PREFS = "reader"
         const val KEY_FOLDER = "folder_uri"
         const val KEY_ZOOM = "text_zoom"
+        const val KEY_THEME = "reader_theme"
+        const val KEY_SORT = "library_sort"
     }
 }
