@@ -1,0 +1,189 @@
+package com.example.htmlreader
+
+import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.htmlreader.data.AnnotationEntity
+import com.example.htmlreader.data.DocProgress
+import com.example.htmlreader.data.ReaderDatabase
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class ReaderViewModel(app: Application) : AndroidViewModel(app) {
+
+    private val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private val dao = ReaderDatabase.get(app).dao()
+
+    var docs by mutableStateOf<List<DocEntry>>(emptyList())
+        private set
+    var scanning by mutableStateOf(false)
+        private set
+    var folderUri by mutableStateOf<String?>(null)
+        private set
+
+    /** path → 进度，书库列表直接用 */
+    var progress by mutableStateOf<Map<String, DocProgress>>(emptyMap())
+        private set
+
+    /** path → 标注数 */
+    var annotationCounts by mutableStateOf<Map<String, Int>>(emptyMap())
+        private set
+
+    /** 正文字号百分比，WebView 的 textZoom */
+    var textZoom by mutableStateOf(prefs.getInt(KEY_ZOOM, 100))
+        private set
+
+    /** path → 上次落库时间，用来做写入节流 */
+    private val lastSavedAt = HashMap<String, Long>()
+
+    init {
+        viewModelScope.launch {
+            dao.progressFlow().collect { list ->
+                progress = list.associateBy { it.path }
+            }
+        }
+
+        viewModelScope.launch {
+            dao.annotationCountFlow().collect { list ->
+                annotationCounts = list.associate { it.docPath to it.count }
+            }
+        }
+
+        // 恢复上次授权的目录；takePersistableUriPermission 之后重启依然可读
+        prefs.getString(KEY_FOLDER, null)?.let { saved ->
+            folderUri = saved
+            rescan(Uri.parse(saved))
+        }
+    }
+
+    /* ---------------- 书库 ---------------- */
+
+    fun useFolder(uri: Uri) {
+        val resolver = getApplication<Application>().contentResolver
+        try {
+            resolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+        } catch (e: SecurityException) {
+            // 个别 ROM 不返回持久权限，本次会话内仍可读，只是重启后要重选
+        }
+        prefs.edit().putString(KEY_FOLDER, uri.toString()).apply()
+        folderUri = uri.toString()
+        rescan(uri)
+    }
+
+    fun rescan() {
+        folderUri?.let { rescan(Uri.parse(it)) }
+    }
+
+    private fun rescan(uri: Uri) {
+        viewModelScope.launch {
+            scanning = true
+            docs = withContext(Dispatchers.IO) {
+                DocScanner.scan(getApplication(), uri)
+            }
+            scanning = false
+        }
+    }
+
+    /* ---------------- 进度 ---------------- */
+
+    suspend fun progressOf(path: String): DocProgress? = withContext(Dispatchers.IO) {
+        dao.progressOf(path)
+    }
+
+    /** 阅读过程中调用，最多每 2.5 秒落一次库，避免每帧写盘 */
+    fun saveProgress(path: String, headingId: String?, headingText: String?, ratio: Float) {
+        if (headingId == null) return
+        val now = System.currentTimeMillis()
+        if (now - (lastSavedAt[path] ?: 0L) < 2500L) return
+        lastSavedAt[path] = now
+        writeProgress(path, headingId, headingText, ratio, now)
+    }
+
+    /** 退出阅读页时把最后的位置补写一次 */
+    fun flushProgress(path: String, headingId: String?, headingText: String?, ratio: Float) {
+        if (headingId == null) return
+        lastSavedAt[path] = 0L
+        writeProgress(path, headingId, headingText, ratio, System.currentTimeMillis())
+    }
+
+    private fun writeProgress(
+        path: String,
+        headingId: String,
+        headingText: String?,
+        ratio: Float,
+        at: Long,
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            dao.saveProgress(
+                DocProgress(
+                    path = path,
+                    headingId = headingId,
+                    headingText = headingText,
+                    ratio = ratio.coerceIn(0f, 1f),
+                    updatedAt = at,
+                )
+            )
+        }
+    }
+
+    /* ---------------- 阅读设置 ---------------- */
+
+    fun adjustZoom(step: Int) {
+        textZoom = (textZoom + step).coerceIn(80, 160)
+        prefs.edit().putInt(KEY_ZOOM, textZoom).apply()
+    }
+
+    /* ---------------- 标注 ---------------- */
+
+    suspend fun annotationsOf(path: String): List<AnnotationEntity> = withContext(Dispatchers.IO) {
+        dao.annotationsOf(path)
+    }
+
+    suspend fun annotation(id: Long): AnnotationEntity? = withContext(Dispatchers.IO) {
+        dao.annotation(id)
+    }
+
+    suspend fun addAnnotation(
+        path: String,
+        selection: SelectionDraft,
+        color: Int,
+    ): Long = withContext(Dispatchers.IO) {
+        dao.insertAnnotation(
+            AnnotationEntity(
+                docPath = path,
+                quote = selection.quote,
+                prefix = selection.prefix,
+                suffix = selection.suffix,
+                start = selection.start,
+                color = color,
+                note = "",
+                createdAt = System.currentTimeMillis(),
+            )
+        )
+    }
+
+    suspend fun updateNote(id: Long, note: String) = withContext(Dispatchers.IO) {
+        dao.updateNote(id, note)
+    }
+
+    suspend fun deleteAnnotation(id: Long) = withContext(Dispatchers.IO) {
+        dao.deleteAnnotation(id)
+    }
+
+    private companion object {
+        const val PREFS = "reader"
+        const val KEY_FOLDER = "folder_uri"
+        const val KEY_ZOOM = "text_zoom"
+    }
+}

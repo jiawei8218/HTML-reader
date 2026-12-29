@@ -1,0 +1,80 @@
+/*
+ * M0 兜底样式。
+ * 原则：只在「手机/折叠屏上会坏」的地方动刀，尽量不覆盖文档原有设计，
+ * 这样你才能判断 M0 的渲染是否保真。
+ */
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  overflow-wrap: break-word;
+  /* 宽屏时才生效；内屏正文区约 550px、外屏约 430px，一般触发不到 */
+  max-width: 860px;
+  margin-left: auto !important;
+  margin-right: auto !important;
+}
+
+/* 图片/图表不要撑破版面 */
+img,
+video,
+canvas,
+svg,
+iframe {
+  max-width: 100%;
+  height: auto;
+}
+
+/* 代码、公式、宽表格在窄屏上横向滚动，而不是把整页撑宽 */
+pre,
+.katex-display {
+  overflow-x: auto;
+}
+
+.__reader_scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* 文档自带的目录/侧边栏在双栏模式下是重复的，隐藏掉。
+   注意这里只针对明确的 TOC 类名，不动 nav / aside，避免误伤 */
+#toc,
+.toc,
+.table-of-contents,
+.toc-nav,
+#sidebar,
+.sidebar-nav {
+  display: none !important;
+}
+
+::selection {
+  background: rgba(75, 63, 227, 0.22);
+}
+
+/* 标注高亮：CSS Custom Highlight API，只做绘制层，不改 DOM。
+   颜色和 Kotlin 侧的 NoteColors 一一对应 */
+::highlight(reader-c0) {
+  background-color: rgba(246, 196, 69, 0.45);
+}
+
+::highlight(reader-c1) {
+  background-color: rgba(111, 208, 140, 0.45);
+}
+
+::highlight(reader-c2) {
+  background-color: rgba(111, 168, 245, 0.45);
+}
+
+::highlight(reader-c3) {
+  background-color: rgba(240, 140, 180, 0.45);
+}
+
+@media (prefers-color-scheme: dark) {
+  ::highlight(reader-c0) { background-color: rgba(246, 196, 69, 0.32); }
+  ::highlight(reader-c1) { background-color: rgba(111, 208, 140, 0.32); }
+  ::highlight(reader-c2) { background-color: rgba(111, 168, 245, 0.32); }
+  ::highlight(reader-c3) { background-color: rgba(240, 140, 180, 0.32); }
+}
