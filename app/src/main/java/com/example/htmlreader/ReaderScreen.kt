@@ -12,12 +12,15 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -61,6 +64,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -80,6 +84,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -244,6 +249,7 @@ fun ReaderScreen(doc: DocEntry, vm: ReaderViewModel, onBack: () -> Unit) {
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             ReaderTopBar(
                 title = doc.display,
@@ -276,14 +282,14 @@ fun ReaderScreen(doc: DocEntry, vm: ReaderViewModel, onBack: () -> Unit) {
                     Modifier
                         .width(OutlineWidth)
                         .fillMaxHeight()
-                        .background(MaterialTheme.colorScheme.surface)
+                        .background(MaterialTheme.colorScheme.surfaceContainer)
                 ) {
                     OutlinePane(
                         state = state,
                         modifier = Modifier.weight(1f),
                         onPick = { goTo(webView, it) },
                     )
-                    VerticalDivider()
+                    VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                 }
             }
 
@@ -407,10 +413,18 @@ internal fun ReaderTopBar(
             title = {
                 Text(
                     text = title,
+                    style = MaterialTheme.typography.titleMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             },
+            colors = TopAppBarDefaults.topAppBarColors(
+                containerColor = MaterialTheme.colorScheme.surface,
+                scrolledContainerColor = MaterialTheme.colorScheme.surface,
+                titleContentColor = MaterialTheme.colorScheme.onSurface,
+                navigationIconContentColor = MaterialTheme.colorScheme.onSurface,
+                actionIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            ),
             navigationIcon = {
                 IconButton(onClick = onBack) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
@@ -474,12 +488,12 @@ internal fun ReaderTopBar(
                 }
             },
         )
-        // 整篇阅读进度贴在顶栏下沿，2dp 的细条不抢正文空间
+        // 整篇阅读进度贴在顶栏下沿，不抢正文空间
         LinearProgressIndicator(
             progress = { progress },
-            modifier = Modifier.fillMaxWidth().height(2.dp),
+            modifier = Modifier.fillMaxWidth().height(3.dp),
             color = MaterialTheme.colorScheme.primary,
-            trackColor = MaterialTheme.colorScheme.surfaceVariant,
+            trackColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
         )
     }
 }
@@ -507,32 +521,63 @@ internal fun OutlinePane(
     }
 
     val minLevel = remember(nodes) { nodes.minOf { it.level } }
-    LazyColumn(modifier.fillMaxHeight()) {
-        items(nodes, key = { it.id }) { node ->
-            val active = node.id == state.activeId
-            Text(
-                text = node.text,
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                color = if (active) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onPick(node.id) }
-                    .background(
-                        if (active) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent
+    Column(modifier.fillMaxHeight()) {
+        Text(
+            text = "大纲",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 18.dp, top = 16.dp, bottom = 8.dp),
+        )
+        LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+            items(nodes, key = { it.id }) { node ->
+                val active = node.id == state.activeId
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min)
+                        .clickable { onPick(node.id) }
+                        .background(
+                            if (active) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                            } else {
+                                Color.Transparent
+                            }
+                        ),
+                ) {
+                    // 左侧 3dp 指示条标出当前章节
+                    Box(
+                        Modifier
+                            .width(3.dp)
+                            .fillMaxHeight()
+                            .background(
+                                if (active) MaterialTheme.colorScheme.primary else Color.Transparent
+                            )
                     )
-                    .padding(
-                        start = (12 + (node.level - minLevel) * 12).dp,
-                        end = 12.dp,
-                        top = 10.dp,
-                        bottom = 10.dp,
-                    ),
-            )
+                    Text(
+                        text = node.text,
+                        style = if (active) {
+                            MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                        } else {
+                            MaterialTheme.typography.bodyMedium
+                        },
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        color = if (active) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(
+                                start = (10 + (node.level - minLevel) * 12).dp,
+                                end = 12.dp,
+                                top = 10.dp,
+                                bottom = 10.dp,
+                            ),
+                    )
+                }
+            }
         }
     }
 }
@@ -559,19 +604,19 @@ internal fun DocSearchBar(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 8.dp),
-        shape = RoundedCornerShape(14.dp),
-        tonalElevation = 3.dp,
-        shadowElevation = 6.dp,
-        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+        shadowElevation = 8.dp,
     ) {
         Row(
-            modifier = Modifier.padding(start = 14.dp, end = 2.dp).height(52.dp),
+            modifier = Modifier.padding(start = 14.dp, end = 4.dp).height(52.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
                 Icons.Filled.Search,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(20.dp),
             )
             Spacer(Modifier.width(10.dp))
@@ -600,26 +645,47 @@ internal fun DocSearchBar(
                 },
             )
             if (query.isNotEmpty()) {
-                Text(
-                    text = searchCounterText(total, index, capped),
-                    style = MaterialTheme.typography.labelMedium,
+                Surface(
                     color = if (total == 0) {
-                        MaterialTheme.colorScheme.error
+                        MaterialTheme.colorScheme.errorContainer
                     } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
+                        MaterialTheme.colorScheme.primaryContainer
                     },
-                    maxLines = 1,
-                    modifier = Modifier.padding(start = 8.dp),
-                )
+                    shape = RoundedCornerShape(50),
+                ) {
+                    Text(
+                        text = searchCounterText(total, index, capped),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (total == 0) {
+                            MaterialTheme.colorScheme.onErrorContainer
+                        } else {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        },
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                    )
+                }
                 IconButton(onClick = onPrev, enabled = total > 0) {
-                    Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "上一个")
+                    Icon(
+                        Icons.Filled.KeyboardArrowUp,
+                        contentDescription = "上一个",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
                 IconButton(onClick = onNext, enabled = total > 0) {
-                    Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "下一个")
+                    Icon(
+                        Icons.Filled.KeyboardArrowDown,
+                        contentDescription = "下一个",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
             IconButton(onClick = onClose) {
-                Icon(Icons.Filled.Close, contentDescription = "关闭搜索")
+                Icon(
+                    Icons.Filled.Close,
+                    contentDescription = "关闭搜索",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }
@@ -642,9 +708,10 @@ internal fun SelectionBar(
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        shadowElevation = 8.dp,
-        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(20.dp),
+        shadowElevation = 12.dp,
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
@@ -656,6 +723,7 @@ internal fun SelectionBar(
                         .size(28.dp)
                         .clip(CircleShape)
                         .background(color)
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
                         .clickable { onPickColor(index) }
                 )
                 Spacer(Modifier.width(12.dp))
@@ -663,7 +731,11 @@ internal fun SelectionBar(
             Spacer(Modifier.weight(1f))
             TextButton(onClick = onNote) { Text("笔记") }
             IconButton(onClick = onCancel) {
-                Icon(Icons.Filled.Close, contentDescription = "取消")
+                Icon(
+                    Icons.Filled.Close,
+                    contentDescription = "取消",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }

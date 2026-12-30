@@ -11,8 +11,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -57,7 +55,7 @@ private fun ReaderApp(vm: ReaderViewModel = viewModel()) {
         }
     }
 
-    MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
+    HtmlReaderTheme(dark = dark) {
         Surface(color = MaterialTheme.colorScheme.background) {
             val pickFolder = rememberLauncherForActivityResult(
                 ActivityResultContracts.OpenDocumentTree()

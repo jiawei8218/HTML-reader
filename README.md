@@ -1,6 +1,6 @@
 # HTML 阅读器
 
-面向折叠屏的本地 HTML 文档阅读器，基于 **Kotlin + Jetpack Compose + WebView**。
+面向折叠屏的本地 HTML 文档阅读器，基于 **Kotlin + Jetpack Compose + WebView**，采用深绿配色与纸面质感。
 
 把存放 HTML 报告的文件夹授权给应用，即可离线阅读：书库管理、双栏大纲、按章节记忆进度、四色高亮标注、正文搜索、深色与护眼主题。
 

@@ -56,6 +56,8 @@ private fun sampleDocs(): List<DocEntry> {
         DocEntry("离线同步方案评审.html", "方案/离线同步方案评审.html", "离线同步方案评审", root),
         DocEntry("性能优化月度总结.html", "总结/性能优化月度总结.html", "性能优化月度总结", root),
         DocEntry("接口设计规范 v2.html", "规范/接口设计规范 v2.html", "接口设计规范 v2", root),
+        DocEntry("产品路线图 2026.html", "规划/产品路线图 2026.html", "产品路线图 2026", root),
+        DocEntry("阅读器设计评审记录.html", "设计/阅读器设计评审记录.html", "阅读器设计评审记录", root),
     )
 }
 
@@ -75,11 +77,12 @@ private fun sampleCounts(): Map<String, Int> = mapOf(
     "2025 年度技术报告.html" to 3,
     "设计/折叠屏适配指南.html" to 12,
     "研究/移动端文档阅读体验研究.html" to 1,
+    "规划/产品路线图 2026.html" to 2,
 )
 
 @Composable
 private fun LibraryPreview(dark: Boolean = false) {
-    MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
+    HtmlReaderTheme(dark = dark) {
         Surface {
             LibraryContent(
                 docs = sampleDocs(),
@@ -126,7 +129,7 @@ private fun articleColors(dark: Boolean): ArticleColors = if (dark) {
         annotation = Color(0xFF5A4A1E),
         searchHit = Color(0xFF6B4A12),
         searchCurrent = Color(0xFFB26A00),
-        selection = Color(0xFF3E4C7A),
+        selection = Color(0xFF2C5A47),
     )
 } else {
     ArticleColors(
@@ -139,7 +142,7 @@ private fun articleColors(dark: Boolean): ArticleColors = if (dark) {
         annotation = Color(0xFFFBE9A8),
         searchHit = Color(0xFFFFD666),
         searchCurrent = Color(0xFFFF8A00),
-        selection = Color(0xFFD9D6F7),
+        selection = Color(0xFFCBE5D6),
     )
 }
 
@@ -365,9 +368,10 @@ private fun ReaderPreview(
         }
     }
 
-    MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
+    HtmlReaderTheme(dark = dark) {
         Surface {
             Scaffold(
+                containerColor = MaterialTheme.colorScheme.background,
                 topBar = {
                     ReaderTopBar(
                         title = "2025 年度技术报告",
@@ -400,14 +404,16 @@ private fun ReaderPreview(
                             Modifier
                                 .width(OutlineWidth)
                                 .fillMaxHeight()
-                                .background(MaterialTheme.colorScheme.surface)
+                                .background(MaterialTheme.colorScheme.surfaceContainer)
                         ) {
                             OutlinePane(
                                 state = state,
                                 modifier = Modifier.weight(1f),
                                 onPick = {},
                             )
-                            VerticalDivider()
+                            VerticalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                            )
                         }
                     }
 
