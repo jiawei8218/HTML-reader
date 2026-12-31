@@ -412,7 +412,7 @@ private fun ReaderPreview(
                                 onPick = {},
                             )
                             VerticalDivider(
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                                color = MaterialTheme.colorScheme.outlineVariant
                             )
                         }
                     }

@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -31,9 +32,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -59,7 +63,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -67,8 +70,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -86,12 +87,14 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebMessageCompat
@@ -374,7 +377,7 @@ fun ReaderScreen(
                             goTo(webView, it)
                         },
                     )
-                    VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                    VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 }
             }
 
@@ -443,22 +446,27 @@ fun ReaderScreen(
     }
 
     if (tocOpen && state.editing == null) {
-        ModalBottomSheet(onDismissRequest = { tocOpen = false }) {
-            Text(
-                text = "目录",
-                style = MaterialTheme.typography.titleSmall,
-                modifier = Modifier.padding(horizontal = 20.dp),
-            )
-            Spacer(Modifier.height(8.dp))
-            OutlinePane(
-                state = state,
-                modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp),
-                onPick = {
-                    pushJumpHistory()
-                    goTo(webView, it)
-                    tocOpen = false
-                },
-            )
+        ModalBottomSheet(
+            onDismissRequest = { tocOpen = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+        ) {
+            Column(Modifier.navigationBarsPadding().padding(bottom = 12.dp)) {
+                Text(
+                    text = "目录",
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.padding(horizontal = 20.dp),
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinePane(
+                    state = state,
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp),
+                    onPick = {
+                        pushJumpHistory()
+                        goTo(webView, it)
+                        tocOpen = false
+                    },
+                )
+            }
         }
     }
 
@@ -492,6 +500,8 @@ fun ReaderScreen(
     externalUrl?.let { url ->
         AlertDialog(
             onDismissRequest = { externalUrl = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+            shape = RoundedCornerShape(24.dp),
             title = { Text("打开外部链接？") },
             text = { Text(url, maxLines = 3, overflow = TextOverflow.Ellipsis) },
             confirmButton = {
@@ -517,7 +527,6 @@ fun ReaderScreen(
  * 阅读页顶栏：标题、操作按钮、主题/字号菜单，以及紧贴下沿的整篇进度细条。
  * 抽成独立组件，界面截图测试也能直接渲染它，保证截图和线上长一个样。
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ReaderTopBar(
     title: String,
@@ -534,93 +543,125 @@ internal fun ReaderTopBar(
     onTheme: (ReaderTheme) -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    val iconTint = MaterialTheme.colorScheme.primary
 
-    Column {
-        TopAppBar(
-            title = {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .background(MaterialTheme.colorScheme.surface),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().height(52.dp).padding(start = 4.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "返回",
+                    tint = iconTint,
+                    modifier = Modifier.size(22.dp),
                 )
-            },
-            colors = TopAppBarDefaults.topAppBarColors(
-                containerColor = MaterialTheme.colorScheme.surface,
-                scrolledContainerColor = MaterialTheme.colorScheme.surface,
-                titleContentColor = MaterialTheme.colorScheme.onSurface,
-                navigationIconContentColor = MaterialTheme.colorScheme.onSurface,
-                actionIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            ),
-            navigationIcon = {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+            }
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(onClick = onSearch) {
+                Icon(
+                    Icons.Filled.Search,
+                    contentDescription = "搜索正文",
+                    tint = iconTint,
+                    modifier = Modifier.size(21.dp),
+                )
+            }
+            IconButton(onClick = onAnnotations) {
+                Icon(
+                    Icons.Filled.Edit,
+                    contentDescription = "标注",
+                    tint = iconTint,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            if (!dual) {
+                IconButton(onClick = onToc) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.List,
+                        contentDescription = "目录",
+                        tint = iconTint,
+                        modifier = Modifier.size(22.dp),
+                    )
                 }
-            },
-            actions = {
-                IconButton(onClick = onSearch) {
-                    Icon(Icons.Filled.Search, contentDescription = "搜索正文")
+            }
+            Box {
+                IconButton(onClick = { menuOpen = true }) {
+                    Icon(
+                        Icons.Filled.MoreVert,
+                        contentDescription = "更多",
+                        tint = iconTint,
+                        modifier = Modifier.size(21.dp),
+                    )
                 }
-                IconButton(onClick = onAnnotations) {
-                    Icon(Icons.Filled.Edit, contentDescription = "标注")
-                }
-                if (!dual) {
-                    IconButton(onClick = onToc) {
-                        Icon(Icons.AutoMirrored.Filled.List, contentDescription = "目录")
-                    }
-                }
-                Box {
-                    IconButton(onClick = { menuOpen = true }) {
-                        Icon(Icons.Filled.MoreVert, contentDescription = "更多")
-                    }
-                    DropdownMenu(
-                        expanded = menuOpen,
-                        onDismissRequest = { menuOpen = false },
-                    ) {
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false },
+                    shape = RoundedCornerShape(16.dp),
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 12.dp,
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("当前字号 ${textZoom}%", color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                        onClick = { },
+                        enabled = false,
+                    )
+                    DropdownMenuItem(
+                        text = { Text("放大字号") },
+                        onClick = {
+                            onZoomIn()
+                            menuOpen = false
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("缩小字号") },
+                        onClick = {
+                            onZoomOut()
+                            menuOpen = false
+                        },
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    ReaderTheme.entries.forEach { option ->
                         DropdownMenuItem(
-                            text = { Text("字号 ${textZoom}%") },
-                            onClick = { },
-                            enabled = false,
-                        )
-                        DropdownMenuItem(
-                            text = { Text("放大字号") },
+                            text = { Text(option.label) },
+                            trailingIcon = {
+                                if (theme == option) {
+                                    Icon(
+                                        Icons.Filled.Check,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            },
                             onClick = {
-                                onZoomIn()
+                                onTheme(option)
                                 menuOpen = false
                             },
                         )
-                        DropdownMenuItem(
-                            text = { Text("缩小字号") },
-                            onClick = {
-                                onZoomOut()
-                                menuOpen = false
-                            },
-                        )
-                        HorizontalDivider()
-                        ReaderTheme.entries.forEach { option ->
-                            DropdownMenuItem(
-                                text = { Text(option.label) },
-                                trailingIcon = {
-                                    if (theme == option) {
-                                        Icon(Icons.Filled.Check, contentDescription = null)
-                                    }
-                                },
-                                onClick = {
-                                    onTheme(option)
-                                    menuOpen = false
-                                },
-                            )
-                        }
                     }
                 }
-            },
-        )
-        // 整篇阅读进度贴在顶栏下沿，不抢正文空间
-        LinearProgressIndicator(
-            progress = { progress },
-            modifier = Modifier.fillMaxWidth().height(3.dp),
+            }
+        }
+        // 2dp 极细进度线贴顶栏下沿，无尾部圆点，像书页里夹的一根细书签线
+        SlimProgressBar(
+            progress = progress,
+            height = 2.dp,
             color = MaterialTheme.colorScheme.primary,
-            trackColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+            trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
         )
     }
 }
@@ -648,60 +689,48 @@ internal fun OutlinePane(
     }
 
     val minLevel = remember(nodes) { nodes.minOf { it.level } }
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val activeBg = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.20f else 0.11f)
     Column(modifier.fillMaxHeight()) {
         Text(
             text = "大纲",
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 18.dp, top = 16.dp, bottom = 8.dp),
+            modifier = Modifier.padding(start = 22.dp, top = 18.dp, bottom = 8.dp),
         )
-        LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+        LazyColumn(
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
             items(nodes, key = { it.id }) { node ->
                 val active = node.id == state.activeId
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(IntrinsicSize.Min)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (active) activeBg else Color.Transparent)
                         .clickable { onPick(node.id) }
-                        .background(
-                            if (active) {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                            } else {
-                                Color.Transparent
-                            }
+                        .padding(
+                            start = (12 + (node.level - minLevel) * 13).dp,
+                            end = 12.dp,
+                            top = 9.dp,
+                            bottom = 9.dp,
                         ),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    // 左侧 3dp 指示条标出当前章节
-                    Box(
-                        Modifier
-                            .width(3.dp)
-                            .fillMaxHeight()
-                            .background(
-                                if (active) MaterialTheme.colorScheme.primary else Color.Transparent
-                            )
-                    )
                     Text(
                         text = node.text,
-                        style = if (active) {
-                            MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
-                        } else {
-                            MaterialTheme.typography.bodyMedium
-                        },
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        ),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         color = if (active) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
+                            MaterialTheme.colorScheme.primary
                         } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.82f)
                         },
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(
-                                start = (10 + (node.level - minLevel) * 12).dp,
-                                end = 12.dp,
-                                top = 10.dp,
-                                bottom = 10.dp,
-                            ),
                     )
                 }
             }
@@ -730,14 +759,14 @@ internal fun DocSearchBar(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        shape = RoundedCornerShape(18.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
         shadowElevation = 8.dp,
     ) {
         Row(
-            modifier = Modifier.padding(start = 14.dp, end = 4.dp).height(52.dp),
+            modifier = Modifier.padding(start = 14.dp, end = 4.dp).height(50.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
@@ -834,34 +863,67 @@ internal fun SelectionBar(
     onCancel: () -> Unit,
 ) {
     Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        shadowElevation = 12.dp,
+        modifier = modifier.wrapContentWidth(),
+        shape = RoundedCornerShape(30.dp),
+        shadowElevation = 14.dp,
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             NoteColors.forEachIndexed { index, color ->
                 Box(
-                    Modifier
-                        .size(28.dp)
+                    modifier = Modifier
+                        .size(34.dp)
                         .clip(CircleShape)
-                        .background(color)
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
-                        .clickable { onPickColor(index) }
-                )
-                Spacer(Modifier.width(12.dp))
+                        .clickable { onPickColor(index) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        Modifier
+                            .size(25.dp)
+                            .clip(CircleShape)
+                            .background(color)
+                            .border(1.dp, Color.Black.copy(alpha = 0.06f), CircleShape)
+                    )
+                }
             }
-            Spacer(Modifier.weight(1f))
-            TextButton(onClick = onNote) { Text("笔记") }
-            IconButton(onClick = onCancel) {
+            Box(
+                Modifier
+                    .padding(horizontal = 4.dp)
+                    .width(1.dp)
+                    .height(22.dp)
+                    .background(MaterialTheme.colorScheme.outlineVariant)
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(18.dp))
+                    .clickable(onClick = onNote)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    text = "笔记",
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onCancel),
+                contentAlignment = Alignment.Center,
+            ) {
                 Icon(
                     Icons.Filled.Close,
                     contentDescription = "取消",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
                 )
             }
         }
@@ -880,21 +942,39 @@ private fun NoteEditorSheet(
     var color by remember(annotation.id) { mutableStateOf(annotation.color) }
     var confirmDelete by remember(annotation.id) { mutableStateOf(false) }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
-            Text("标注", style = MaterialTheme.typography.titleSmall)
-            Spacer(Modifier.height(8.dp))
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 22.dp)
+                .padding(bottom = 24.dp)
+        ) {
+            Text("标注", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(12.dp))
             Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                shape = RoundedCornerShape(14.dp),
             ) {
-                Text(
-                    text = annotation.quote,
-                    modifier = Modifier.padding(12.dp),
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 5,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(Modifier.height(IntrinsicSize.Min)) {
+                    Box(
+                        Modifier
+                            .width(4.dp)
+                            .fillMaxHeight()
+                            .background(NoteColors[color % NoteColors.size])
+                    )
+                    Text(
+                        text = annotation.quote,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 5,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             Spacer(Modifier.height(12.dp))
             Text(
@@ -931,9 +1011,10 @@ private fun NoteEditorSheet(
                 onValueChange = { text = it },
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text("笔记") },
+                shape = RoundedCornerShape(14.dp),
                 minLines = 3,
             )
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(14.dp))
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
@@ -943,7 +1024,7 @@ private fun NoteEditorSheet(
                     Text("删除", color = MaterialTheme.colorScheme.error)
                 }
                 Spacer(Modifier.width(8.dp))
-                Button(onClick = { onSave(text, color) }) { Text("保存") }
+                Button(onClick = { onSave(text, color) }, shape = RoundedCornerShape(12.dp)) { Text("保存") }
             }
         }
     }
@@ -951,6 +1032,8 @@ private fun NoteEditorSheet(
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+            shape = RoundedCornerShape(24.dp),
             title = { Text("删除这条标注？") },
             text = { Text("这条高亮和笔记都会被删除，删除后无法恢复。") },
             confirmButton = {
@@ -1033,22 +1116,25 @@ private fun AnnotationListSheet(
     onSaveToFile: () -> Unit,
     onShare: () -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(Modifier.fillMaxWidth().heightIn(max = 560.dp)) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+    ) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding().heightIn(max = 560.dp)) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     text = "标注 ${annotations.size}",
-                    style = MaterialTheme.typography.titleSmall,
+                    style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.weight(1f),
                 )
                 TextButton(onClick = onSaveToFile, enabled = annotations.isNotEmpty()) {
-                    Text("存为 .md")
+                    Text("存为 .md", color = MaterialTheme.colorScheme.primary)
                 }
                 TextButton(onClick = onShare, enabled = annotations.isNotEmpty()) {
-                    Text("分享")
+                    Text("分享", color = MaterialTheme.colorScheme.primary)
                 }
             }
 
@@ -1057,22 +1143,23 @@ private fun AnnotationListSheet(
                     text = "长按选择正文文字，就能加高亮和笔记",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(20.dp),
+                    modifier = Modifier.padding(22.dp),
                 )
             } else {
-                LazyColumn(Modifier.fillMaxWidth()) {
+                LazyColumn(Modifier.fillMaxWidth().padding(bottom = 16.dp)) {
                     items(annotations, key = { it.id }) { annotation ->
                         Row(
                             Modifier
                                 .fillMaxWidth()
                                 .clickable { onJump(annotation) }
-                                .padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+                                .padding(start = 22.dp, end = 10.dp, top = 14.dp, bottom = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Box(
                                 Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
+                                    .width(3.5.dp)
+                                    .height(36.dp)
+                                    .clip(RoundedCornerShape(2.dp))
                                     .background(NoteColors[annotation.color % NoteColors.size])
                             )
                             Spacer(Modifier.width(12.dp))
@@ -1100,7 +1187,10 @@ private fun AnnotationListSheet(
                                 )
                             }
                         }
-                        HorizontalDivider()
+                        HorizontalDivider(
+                            modifier = Modifier.padding(start = 38.dp),
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f),
+                        )
                     }
                 }
             }
