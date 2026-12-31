@@ -13,6 +13,8 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -72,6 +74,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -97,10 +100,15 @@ import androidx.webkit.WebViewClientCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.example.htmlreader.data.AnnotationEntity
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /** 内屏大纲栏宽度。展开后正文还剩 ~550 CSS px，中文约 34 字/行，读起来正好 */
 internal val OutlineWidth = 300.dp
@@ -139,6 +147,32 @@ fun ReaderScreen(
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var externalUrl by remember { mutableStateOf<String?>(null) }
+
+    // 同文档内的大纲/标注跳转历史栈：(章节 id（空串表示整篇比例）, 比例)
+    val jumpHistory = remember(doc.path) { mutableStateListOf<Pair<String, Float>>() }
+
+    val saveMarkdownLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/markdown")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val saved = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val md = buildAnnotationsMarkdown(doc.display, state.annotations)
+                        val out = context.contentResolver.openOutputStream(uri, "wt")
+                            ?: throw IllegalStateException("无法写入")
+                        out.use { it.write(md.toByteArray(Charsets.UTF_8)) }
+                        true
+                    }.getOrDefault(false)
+                }
+                Toast.makeText(
+                    context,
+                    if (saved) "已保存 Markdown 文件" else "保存失败，请换个位置重试",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
+    }
 
     // 读一次系统深色状态：AUTO 主题据此解析
     val systemDark = isSystemInDarkTheme()
@@ -267,8 +301,20 @@ fun ReaderScreen(
         webView.evaluateJavascript(js, null)
     }
 
-    fun refreshAnnotations() {
-        scope.launch { state.annotations = vm.annotationsOf(doc.path) }
+    fun pushJumpHistory() {
+        val id = state.lastHeadingId ?: return
+        val ratio = state.lastRatio
+        val top = jumpHistory.lastOrNull()
+        if (top == null || top.first != id || kotlin.math.abs(top.second - ratio) > 0.02f) {
+            jumpHistory.add(id to ratio)
+            if (jumpHistory.size > 30) jumpHistory.removeAt(0)
+        }
+    }
+
+    fun backToPreviousPosition() {
+        if (jumpHistory.isEmpty()) return
+        val (id, ratio) = jumpHistory.removeAt(jumpHistory.lastIndex)
+        state.pendingRestore = id to ratio
     }
 
     fun createAnnotation(color: Int, openEditor: Boolean) {
@@ -323,10 +369,24 @@ fun ReaderScreen(
                     OutlinePane(
                         state = state,
                         modifier = Modifier.weight(1f),
-                        onPick = { goTo(webView, it) },
+                        onPick = {
+                            pushJumpHistory()
+                            goTo(webView, it)
+                        },
                     )
                     VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                 }
+            }
+
+            if (jumpHistory.isNotEmpty() && state.selection == null && !searchOpen) {
+                JumpBackPill(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 22.dp)
+                        .padding(start = if (dual) OutlineWidth else 0.dp),
+                    onClick = { backToPreviousPosition() },
+                    onDismiss = { jumpHistory.clear() },
+                )
             }
 
             if (state.selection != null) {
@@ -394,6 +454,7 @@ fun ReaderScreen(
                 state = state,
                 modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp),
                 onPick = {
+                    pushJumpHistory()
                     goTo(webView, it)
                     tocOpen = false
                 },
@@ -407,6 +468,7 @@ fun ReaderScreen(
             onDismiss = { annoOpen = false },
             onJump = { annotation ->
                 // 点击列表项只跳回原文并短暂高亮提示，不再弹编辑框挡住正文
+                pushJumpHistory()
                 annoOpen = false
                 webView.evaluateJavascript(
                     "window.__reader && __reader.scrollToAnnotation(${annotation.id})",
@@ -416,7 +478,12 @@ fun ReaderScreen(
             onEdit = { annotation ->
                 state.editing = annotation
             },
-            onExport = {
+            onSaveToFile = {
+                val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.getDefault()).format(Date())
+                val safeName = doc.display.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(60)
+                saveMarkdownLauncher.launch("$safeName-标注-$stamp.md")
+            },
+            onShare = {
                 shareMarkdown(context, doc, state.annotations)
             },
         )
@@ -901,6 +968,61 @@ private fun NoteEditorSheet(
     }
 }
 
+@Composable
+private fun JumpBackPill(
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.primary,
+        shadowElevation = 6.dp,
+    ) {
+        Row(
+            modifier = Modifier.height(42.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .clickable(onClick = onClick)
+                    .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(17.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "回到上一位置",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .padding(end = 6.dp)
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onDismiss),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Filled.Close,
+                    contentDescription = "关闭跳转历史",
+                    tint = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.8f),
+                    modifier = Modifier.size(15.dp),
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AnnotationListSheet(
@@ -908,7 +1030,8 @@ private fun AnnotationListSheet(
     onDismiss: () -> Unit,
     onJump: (AnnotationEntity) -> Unit,
     onEdit: (AnnotationEntity) -> Unit,
-    onExport: () -> Unit,
+    onSaveToFile: () -> Unit,
+    onShare: () -> Unit,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().heightIn(max = 560.dp)) {
@@ -921,8 +1044,11 @@ private fun AnnotationListSheet(
                     style = MaterialTheme.typography.titleSmall,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = onExport, enabled = annotations.isNotEmpty()) {
-                    Text("导出")
+                TextButton(onClick = onSaveToFile, enabled = annotations.isNotEmpty()) {
+                    Text("存为 .md")
+                }
+                TextButton(onClick = onShare, enabled = annotations.isNotEmpty()) {
+                    Text("分享")
                 }
             }
 
@@ -989,26 +1115,40 @@ private fun goTo(webView: WebView, id: String) {
     webView.evaluateJavascript("window.__reader && __reader.goto(${JSONObject.quote(id)})", null)
 }
 
+internal fun buildAnnotationsMarkdown(
+    docTitle: String,
+    annotations: List<AnnotationEntity>,
+): String {
+    val exportedAt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date())
+    val colorNames = listOf("黄", "绿", "蓝", "粉")
+    return buildString {
+        append("# 《").append(docTitle).append("》阅读标注\n\n")
+        append("- 导出时间：").append(exportedAt).append('\n')
+        append("- 标注数量：").append(annotations.size).append(" 条\n\n")
+        append("---\n\n")
+        annotations.forEachIndexed { index, a ->
+            append("## ").append(index + 1).append(". ").append(colorNames.getOrElse(a.color) { "黄" }).append("色标注\n\n")
+            val quoted = a.quote.trim().lines().joinToString("\n") { "> $it" }
+            append(quoted).append("\n\n")
+            if (a.note.isNotBlank()) {
+                append("**笔记**：").append(a.note.trim()).append("\n\n")
+            }
+        }
+    }
+}
+
 private fun shareMarkdown(
     context: Context,
     doc: DocEntry,
     annotations: List<AnnotationEntity>,
 ) {
-    val md = buildString {
-        append("# ").append(doc.display).append("\n\n")
-        annotations.forEach { a ->
-            append("> ").append(a.quote.replace("\n", " ")).append("\n\n")
-            if (a.note.isNotBlank()) {
-                append("- 笔记：").append(a.note).append("\n\n")
-            }
-        }
-    }
+    val md = buildAnnotationsMarkdown(doc.display, annotations)
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
         putExtra(Intent.EXTRA_SUBJECT, doc.display)
         putExtra(Intent.EXTRA_TEXT, md)
     }
-    context.startActivity(Intent.createChooser(intent, "导出标注"))
+    context.startActivity(Intent.createChooser(intent, "分享标注"))
 }
 
 private fun annotationsToJson(annotations: List<AnnotationEntity>): String {

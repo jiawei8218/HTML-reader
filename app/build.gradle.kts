@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -15,16 +17,31 @@ android {
         applicationId = "com.example.htmlreader"
         minSdk = 30
         targetSdk = 35
-        versionCode = 10
-        versionName = "1.0"
+        versionCode = 11
+        versionName = "1.1"
     }
 
-    // 固定签名库 reader.jks 不入库（见 .gitignore）。
-    // 本地存在时启用：同一台机器每次构建签名一致，可直接覆盖安装；
-    // 不存在时回落到自动生成的 debug 签名。
+    // 签名优先级：
+    // 1) 项目根目录或 app/ 下的 keystore.properties（正式发布密钥，不入库）
+    // 2) app/reader.jks（本地固定开发签名，密码 readerdev）
+    // 3) 回落到默认 debug 签名
+    val keystorePropsFile = listOf(
+        rootProject.file("keystore.properties"),
+        file("keystore.properties"),
+    ).firstOrNull { it.exists() }
     val localKeyStore = file("reader.jks")
     signingConfigs {
-        if (localKeyStore.exists()) {
+        if (keystorePropsFile != null) {
+            val props = Properties().apply {
+                keystorePropsFile.inputStream().use { load(it) }
+            }
+            create("release") {
+                storeFile = file(props.getProperty("storeFile"))
+                storePassword = props.getProperty("storePassword")
+                keyAlias = props.getProperty("keyAlias")
+                keyPassword = props.getProperty("keyPassword")
+            }
+        } else if (localKeyStore.exists()) {
             create("shared") {
                 storeFile = localKeyStore
                 storePassword = "readerdev"
@@ -54,7 +71,8 @@ android {
         }
         release {
             isMinifyEnabled = false
-            signingConfigs.findByName("shared")?.let { signingConfig = it }
+            signingConfigs.findByName("release")?.let { signingConfig = it }
+                ?: signingConfigs.findByName("shared")?.let { signingConfig = it }
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
@@ -85,4 +103,5 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

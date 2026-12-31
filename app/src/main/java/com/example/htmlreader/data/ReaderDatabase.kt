@@ -106,6 +106,30 @@ interface ReaderDao {
     @Query("DELETE FROM annotation WHERE docPath NOT IN (:paths)")
     suspend fun deleteAnnotationsNotIn(paths: List<String>)
 
+    @Query("DELETE FROM doc_progress WHERE path = :path")
+    suspend fun deleteProgressOf(path: String)
+
+    @Query("DELETE FROM annotation WHERE docPath = :path")
+    suspend fun deleteAnnotationsOf(path: String)
+
+    @Query("SELECT * FROM doc_progress")
+    suspend fun allProgress(): List<DocProgress>
+
+    @Query("SELECT * FROM annotation")
+    suspend fun allAnnotations(): List<AnnotationEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertProgress(items: List<DocProgress>)
+
+    @Insert
+    suspend fun insertAnnotations(items: List<AnnotationEntity>)
+
+    @Transaction
+    suspend fun applyBackup(progress: List<DocProgress>, annotations: List<AnnotationEntity>) {
+        if (progress.isNotEmpty()) insertProgress(progress)
+        if (annotations.isNotEmpty()) insertAnnotations(annotations)
+    }
+
     @Query("DELETE FROM doc_progress")
     suspend fun clearProgress()
 

@@ -13,6 +13,7 @@
 # 本地签名库不入库，避免仓库转公开时泄露
 *.jks
 *.keystore
+keystore.properties
 
 # Paparazzi 截图基准，README 用的图在 docs/screenshots/
 /app/src/test/snapshots/

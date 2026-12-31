@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.htmlreader.data.AnnotationEntity
+import com.example.htmlreader.data.BackupCodec
 import com.example.htmlreader.data.CachedDoc
 import com.example.htmlreader.data.DocProgress
 import com.example.htmlreader.data.ReaderDatabase
@@ -168,6 +169,81 @@ class ReaderViewModel(app: Application) : AndroidViewModel(app) {
                 dao.deleteAnnotationsNotIn(paths)
             }
         }
+    }
+
+    fun resetDocProgress(path: String) {
+        lastSavedAt[path] = 0L
+        viewModelScope.launch(Dispatchers.IO) {
+            dao.deleteProgressOf(path)
+        }
+    }
+
+    fun clearDocAnnotations(path: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            dao.deleteAnnotationsOf(path)
+        }
+    }
+
+    /** 一次性提示消息（Toast 展示后由界面调 consumeNotice 清空） */
+    var notice by mutableStateOf<String?>(null)
+        private set
+
+    fun consumeNotice() {
+        notice = null
+    }
+
+    suspend fun exportBackupTo(uri: Uri) {
+        val result = withContext(Dispatchers.IO) {
+            runCatching {
+                val progress = dao.allProgress()
+                val annotations = dao.allAnnotations()
+                val json = BackupCodec.encode(progress, annotations)
+                val out = getApplication<Application>().contentResolver.openOutputStream(uri, "wt")
+                    ?: throw IllegalStateException("无法写入所选位置")
+                out.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+                Pair(progress.size, annotations.size)
+            }
+        }
+        notice = result.fold(
+            onSuccess = { (p, a) -> "已备份：$p 篇进度、$a 条标注" },
+            onFailure = { "备份失败：${it.message ?: "无法写入文件"}" },
+        )
+    }
+
+    suspend fun importBackupFrom(uri: Uri) {
+        val result = withContext(Dispatchers.IO) {
+            runCatching {
+                val text = getApplication<Application>().contentResolver.openInputStream(uri)
+                    ?.bufferedReader(Charsets.UTF_8)
+                    ?.use { it.readText() }
+                    ?: throw IllegalArgumentException("无法读取所选文件")
+                val data = BackupCodec.decode(text)
+                val mergedProgress = BackupCodec.mergeProgress(
+                    incoming = data.progress,
+                    existing = dao.allProgress().associateBy { it.path },
+                )
+                val mergedAnnotations = BackupCodec.mergeAnnotations(
+                    incoming = data.annotations,
+                    existing = dao.allAnnotations(),
+                )
+                dao.applyBackup(mergedProgress, mergedAnnotations)
+                lastSavedAt.clear()
+                Triple(mergedProgress.size, mergedAnnotations.size, data.progress.size)
+            }
+        }
+        notice = result.fold(
+            onSuccess = { (p, a, totalP) ->
+                if (p == 0 && a == 0) {
+                    "备份已导入：没有新增内容（本地数据均为最新）"
+                } else {
+                    buildString {
+                        append("已恢复：新增 ").append(a).append(" 条标注、更新 ").append(p).append(" 篇进度")
+                        if (p < totalP) append("（其余较旧进度已跳过）")
+                    }
+                }
+            },
+            onFailure = { "恢复失败：${it.message ?: "文件格式不正确"}" },
+        )
     }
 
     /* ---------------- 进度 ---------------- */

@@ -1,8 +1,13 @@
 package com.example.htmlreader
 
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,26 +34,34 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,11 +70,16 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.htmlreader.data.DocProgress
+import kotlinx.coroutines.launch
 import java.text.Collator
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -72,6 +90,26 @@ fun LibraryScreen(
     onOpen: (DocEntry) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(vm.notice) {
+        vm.notice?.let {
+            Toast.makeText(context, it, Toast.LENGTH_LONG).show()
+            vm.consumeNotice()
+        }
+    }
+
+    val backupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) scope.launch { vm.exportBackupTo(uri) }
+    }
+    val restoreLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) scope.launch { vm.importBackupFrom(uri) }
+    }
 
     LibraryContent(
         docs = vm.docs,
@@ -87,6 +125,13 @@ fun LibraryScreen(
         onPickFolder = onPickFolder,
         onRefresh = { vm.rescan() },
         onOpen = onOpen,
+        onResetProgress = { vm.resetDocProgress(it.path) },
+        onClearAnnotations = { vm.clearDocAnnotations(it.path) },
+        onBackup = {
+            val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.getDefault()).format(Date())
+            backupLauncher.launch("html-reader-backup-$stamp.json")
+        },
+        onRestore = { restoreLauncher.launch(arrayOf("application/json", "text/*", "*/*")) },
     )
 }
 
@@ -109,6 +154,10 @@ fun LibraryContent(
     onPickFolder: () -> Unit,
     onRefresh: () -> Unit,
     onOpen: (DocEntry) -> Unit,
+    onResetProgress: (DocEntry) -> Unit = {},
+    onClearAnnotations: (DocEntry) -> Unit = {},
+    onBackup: () -> Unit = {},
+    onRestore: () -> Unit = {},
 ) {
     var menuOpen by remember { mutableStateOf(false) }
 
@@ -164,6 +213,21 @@ fun LibraryContent(
                             onClick = {
                                 menuOpen = false
                                 onPickFolder()
+                            },
+                        )
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text("备份数据") },
+                            onClick = {
+                                menuOpen = false
+                                onBackup()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("恢复数据") },
+                            onClick = {
+                                menuOpen = false
+                                onRestore()
                             },
                         )
                         if (hasFolder) {
@@ -231,12 +295,15 @@ fun LibraryContent(
                     onQueryChange = onQueryChange,
                     sort = sort,
                     onOpen = onOpen,
+                    onResetProgress = onResetProgress,
+                    onClearAnnotations = onClearAnnotations,
                 )
             }
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun LibraryGrid(
     docs: List<DocEntry>,
@@ -246,7 +313,13 @@ private fun LibraryGrid(
     onQueryChange: (String) -> Unit,
     sort: LibrarySort,
     onOpen: (DocEntry) -> Unit,
+    onResetProgress: (DocEntry) -> Unit,
+    onClearAnnotations: (DocEntry) -> Unit,
 ) {
+    var actionDoc by remember { mutableStateOf<DocEntry?>(null) }
+    var detailDoc by remember { mutableStateOf<DocEntry?>(null) }
+    var confirmResetDoc by remember { mutableStateOf<DocEntry?>(null) }
+    var confirmClearDoc by remember { mutableStateOf<DocEntry?>(null) }
     // 中文标题按拼音排要靠 Collator，构造有开销，缓存一份
     val collator = remember { Collator.getInstance(Locale.CHINA) }
 
@@ -328,6 +401,171 @@ private fun LibraryGrid(
                 progress = progress[doc.path],
                 noteCount = annotationCounts[doc.path] ?: 0,
                 onClick = { onOpen(doc) },
+                onLongClick = { actionDoc = doc },
+                onMoreClick = { actionDoc = doc },
+            )
+        }
+    }
+
+    actionDoc?.let { doc ->
+        val notes = annotationCounts[doc.path] ?: 0
+        ModalBottomSheet(onDismissRequest = { actionDoc = null }) {
+            Column(Modifier.fillMaxWidth().padding(bottom = 28.dp)) {
+                Text(
+                    text = doc.display,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp),
+                )
+                Text(
+                    text = buildString {
+                        append("已读 ${((progress[doc.path]?.ratio ?: 0f) * 100).roundToInt()}%")
+                        append(" · ").append(notes).append(" 条标注")
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 24.dp),
+                )
+                Spacer(Modifier.height(12.dp))
+                DocActionRow(
+                    icon = Icons.Filled.Refresh,
+                    title = "从头开始读",
+                    subtitle = "清除这篇的阅读进度，保留标注",
+                    onClick = {
+                        actionDoc = null
+                        confirmResetDoc = doc
+                    },
+                )
+                DocActionRow(
+                    icon = Icons.Filled.Delete,
+                    title = if (notes > 0) "清除该篇标注（$notes 条）" else "清除该篇标注",
+                    subtitle = "删除这篇文档的所有高亮与笔记",
+                    enabled = notes > 0,
+                    onClick = {
+                        actionDoc = null
+                        confirmClearDoc = doc
+                    },
+                )
+                DocActionRow(
+                    icon = Icons.Filled.Info,
+                    title = "查看文件详情",
+                    subtitle = "路径、阅读进度与标注统计",
+                    onClick = {
+                        actionDoc = null
+                        detailDoc = doc
+                    },
+                )
+            }
+        }
+    }
+
+    detailDoc?.let { doc ->
+        val p = progress[doc.path]
+        AlertDialog(
+            onDismissRequest = { detailDoc = null },
+            title = { Text("文件详情") },
+            text = {
+                Column {
+                    Text("标题", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(doc.display, style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(10.dp))
+                    Text("相对路径", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(doc.path, style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(10.dp))
+                    Text("阅读状态", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        buildString {
+                            if (p == null || p.ratio <= 0.01f) {
+                                append("未读")
+                            } else {
+                                append("已读 ${(p.ratio * 100).roundToInt()}%")
+                                if (!p.headingText.isNullOrBlank()) append(" · ").append(p.headingText)
+                            }
+                            append(" · ").append(annotationCounts[doc.path] ?: 0).append(" 条标注")
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    if (doc.name != doc.display) {
+                        Spacer(Modifier.height(10.dp))
+                        Text("文件名", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(doc.name, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { detailDoc = null }) { Text("知道了") }
+            },
+        )
+    }
+
+    confirmResetDoc?.let { doc ->
+        AlertDialog(
+            onDismissRequest = { confirmResetDoc = null },
+            title = { Text("从头开始读？") },
+            text = { Text("将清除《${doc.display}》的阅读进度，已有标注会保留。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    onResetProgress(doc)
+                    confirmResetDoc = null
+                }) { Text("从头开始") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmResetDoc = null }) { Text("取消") }
+            },
+        )
+    }
+
+    confirmClearDoc?.let { doc ->
+        AlertDialog(
+            onDismissRequest = { confirmClearDoc = null },
+            title = { Text("清除该篇全部标注？") },
+            text = { Text("《${doc.display}》的 ${annotationCounts[doc.path] ?: 0} 条高亮和笔记会被删除，删除后无法恢复。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    onClearAnnotations(doc)
+                    confirmClearDoc = null
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearDoc = null }) { Text("取消") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun DocActionRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 24.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            icon,
+            contentDescription = null,
+            tint = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+            modifier = Modifier.size(22.dp),
+        )
+        Spacer(Modifier.width(16.dp))
+        Column {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outlineVariant,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
@@ -473,15 +711,17 @@ private fun ContinueCard(doc: DocEntry, progress: DocProgress?, onOpen: () -> Un
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DocCard(
     doc: DocEntry,
     progress: DocProgress?,
     noteCount: Int,
     onClick: () -> Unit,
+    onLongClick: () -> Unit = {},
+    onMoreClick: () -> Unit = {},
 ) {
     Surface(
-        onClick = onClick,
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
         border = BorderStroke(
@@ -491,7 +731,12 @@ private fun DocCard(
         shadowElevation = 1.dp,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(Modifier.padding(18.dp)) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                .padding(start = 18.dp, end = 8.dp, top = 14.dp, bottom = 16.dp)
+        ) {
             Row(verticalAlignment = Alignment.Top) {
                 Text(
                     text = doc.display,
@@ -499,11 +744,19 @@ private fun DocCard(
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).padding(top = 2.dp),
                 )
                 if (noteCount > 0) {
                     Spacer(Modifier.width(8.dp))
                     NoteCountBadge(noteCount)
+                }
+                IconButton(onClick = onMoreClick, modifier = Modifier.size(30.dp)) {
+                    Icon(
+                        Icons.Filled.MoreVert,
+                        contentDescription = "更多操作",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
             }
             Spacer(Modifier.height(5.dp))
@@ -513,6 +766,7 @@ private fun DocCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(end = 10.dp),
             )
             Spacer(Modifier.height(12.dp))
             if (progress != null && progress.ratio > 0.01f) {
