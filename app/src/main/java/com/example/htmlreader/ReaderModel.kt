@@ -79,8 +79,11 @@ class ReaderState {
     /** 整篇阅读进度 0..1，顶部进度条用 */
     var overall by mutableStateOf(0f)
 
-    /** 待恢复的阅读位置，页面就绪后消费掉 */
+    /** 待恢复的阅读位置，页面就绪后消费掉。headingId 为空串表示按整篇比例恢复 */
     var pendingRestore by mutableStateOf<Pair<String, Float>?>(null)
+
+    /** 上次的进度已从 DB 读完。没读完之前页面的「顶部位置上报」不许落库，否则会覆盖旧进度 */
+    var initialPositionLoaded = false
 
     var lastHeadingId: String? = null
     var lastHeadingText: String? = null

@@ -14,10 +14,43 @@
   var MAX_MATCHES = 500;
 
   var index = null;
+  var indexDirty = false;
   var matches = [];
   var current = -1;
   var lastTerm = '';
   var lastCapped = false;
+
+  // 页面里的 JS 后续插入正文时，索引要作废重建，否则新内容搜不到
+  if (window.MutationObserver) {
+    var refreshTimer = null;
+    var boot = function () {
+      var target = document.body || document.documentElement;
+      if (!target) return;
+      new MutationObserver(function () {
+        indexDirty = true;
+        // 正在搜索时同步刷新高亮位置，但保留当前序号、不滚动，避免抢走用户视线
+        if (lastTerm) {
+          if (refreshTimer) clearTimeout(refreshTimer);
+          refreshTimer = setTimeout(function () {
+            refreshTimer = null;
+            if (!lastTerm) return;
+            var prevCurrent = current;
+            collect(lastTerm);
+            if (matches.length) {
+              current = prevCurrent >= 0 ? prevCurrent % matches.length : 0;
+              paint();
+            } else {
+              current = -1;
+              clearHighlights();
+            }
+            report();
+          }, 700);
+        }
+      }).observe(target, { childList: true, characterData: true, subtree: true });
+    };
+    if (document.body) boot();
+    else document.addEventListener('DOMContentLoaded', boot);
+  }
 
   function post(payload) {
     try {
@@ -57,7 +90,10 @@
   }
 
   function ensureIndex() {
-    if (!index) index = buildIndex();
+    if (!index || indexDirty) {
+      index = buildIndex();
+      indexDirty = false;
+    }
     return index;
   }
 
@@ -156,18 +192,12 @@
     return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   }
 
-  function run(term) {
-    term = term || '';
+  function collect(term) {
     matches = [];
-    current = -1;
     lastTerm = term;
     lastCapped = false;
 
-    if (!term) {
-      clearHighlights();
-      report();
-      return;
-    }
+    if (!term) return;
 
     var text = ensureIndex().text;
     var re;
@@ -176,8 +206,6 @@
       // 不用先 toLowerCase（个别字符转小写后长度会变，偏移会错位）
       re = new RegExp(escapeRegExp(term), 'gi');
     } catch (e) {
-      clearHighlights();
-      report();
       return;
     }
 
@@ -196,6 +224,18 @@
         lastCapped = true;
         break;
       }
+    }
+  }
+
+  function run(term) {
+    term = term || '';
+    collect(term);
+    current = -1;
+
+    if (!term) {
+      clearHighlights();
+      report();
+      return;
     }
 
     if (matches.length) {
@@ -224,6 +264,11 @@
     clearHighlights();
     report();
   }
+
+  /** 仅供测试：让索引在下次查找时重建 */
+  api.__invalidateIndex = function () {
+    indexDirty = true;
+  };
 
   /* ---------------- 暴露给 Kotlin ---------------- */
 

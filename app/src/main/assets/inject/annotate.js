@@ -24,6 +24,7 @@
   var locatedStarts = {};   // id -> 命中后的起始偏移
   var locatedRanges = {};   // id -> Range
   var index = null;
+  var indexDirty = false;
 
   /* ---------------- 全文文本索引 ---------------- */
 
@@ -57,8 +58,32 @@
   }
 
   function ensureIndex() {
-    if (!index) index = buildIndex();
+    if (!index || indexDirty) {
+      index = buildIndex();
+      indexDirty = false;
+    }
     return index;
+  }
+
+  // 页面 JS 后续插入正文后，旧索引和旧 Range 都会失效：
+  // 先标 dirty（下次定位/选区取偏移时重建索引），稍停后重新渲染高亮
+  if (window.MutationObserver) {
+    var annRefreshTimer = null;
+    var bootObserver = function () {
+      var target = document.body || document.documentElement;
+      if (!target) return;
+      new MutationObserver(function () {
+        indexDirty = true;
+        if (!anns.length) return;
+        if (annRefreshTimer) clearTimeout(annRefreshTimer);
+        annRefreshTimer = setTimeout(function () {
+          annRefreshTimer = null;
+          render();
+        }, 600);
+      }).observe(target, { childList: true, characterData: true, subtree: true });
+    };
+    if (document.body) bootObserver();
+    else document.addEventListener('DOMContentLoaded', bootObserver);
   }
 
   function startOf(node) {
@@ -263,10 +288,31 @@
     if (sel) sel.removeAllRanges();
   };
 
+  var flashTimer = null;
+
   api.scrollToAnnotation = function (id) {
     var range = locatedRanges[id];
+    if (!range) {
+      // 还没定位到（例如正文刚动态加载出来），重新渲染定位一次再试
+      indexDirty = true;
+      render();
+      range = locatedRanges[id];
+    }
     if (!range) return;
     var el = range.startContainer.parentElement;
     if (el && el.scrollIntoView) el.scrollIntoView({ block: 'center' });
+    // 跳转后短暂加一层高亮闪烁提示位置；不动 DOM，也不影响原标注颜色
+    if (window.CSS && CSS.highlights && typeof Highlight === 'function') {
+      try {
+        CSS.highlights.set('reader-flash', new Highlight(range));
+        if (flashTimer) clearTimeout(flashTimer);
+        flashTimer = setTimeout(function () {
+          CSS.highlights.delete('reader-flash');
+          flashTimer = null;
+        }, 1500);
+      } catch (e) {
+        /* 忽略绘制异常 */
+      }
+    }
   };
 })();

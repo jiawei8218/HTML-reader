@@ -11,6 +11,9 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.Transaction
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -50,6 +53,18 @@ data class DocAnnotationCount(
     val count: Int,
 )
 
+/**
+ * 书库目录扫描结果的缓存。SAF 递归列目录很慢，冷启动先读缓存秒开列表，
+ * 再后台扫描刷新；只缓存文件名和标题，失效记录清理仍以真实扫描结果为准。
+ */
+@Entity(tableName = "cached_doc", primaryKeys = ["folderUri", "path"])
+data class CachedDoc(
+    val folderUri: String,
+    val path: String,
+    val name: String,
+    val title: String,
+)
+
 @Dao
 interface ReaderDao {
 
@@ -75,8 +90,8 @@ interface ReaderDao {
     @Insert
     suspend fun insertAnnotation(annotation: AnnotationEntity): Long
 
-    @Query("UPDATE annotation SET note = :note WHERE id = :id")
-    suspend fun updateNote(id: Long, note: String)
+    @Query("UPDATE annotation SET note = :note, color = :color WHERE id = :id")
+    suspend fun updateNote(id: Long, note: String, color: Int)
 
     @Query("DELETE FROM annotation WHERE id = :id")
     suspend fun deleteAnnotation(id: Long)
@@ -96,11 +111,26 @@ interface ReaderDao {
 
     @Query("DELETE FROM annotation")
     suspend fun clearAnnotations()
+
+    @Query("SELECT * FROM cached_doc WHERE folderUri = :folderUri")
+    suspend fun cachedDocs(folderUri: String): List<CachedDoc>
+
+    @Query("DELETE FROM cached_doc WHERE folderUri = :folderUri")
+    suspend fun clearCachedDocs(folderUri: String)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCachedDocs(items: List<CachedDoc>)
+
+    @Transaction
+    suspend fun replaceCachedDocs(folderUri: String, items: List<CachedDoc>) {
+        clearCachedDocs(folderUri)
+        if (items.isNotEmpty()) insertCachedDocs(items)
+    }
 }
 
 @Database(
-    entities = [DocProgress::class, AnnotationEntity::class],
-    version = 1,
+    entities = [DocProgress::class, AnnotationEntity::class, CachedDoc::class],
+    version = 2,
     exportSchema = false,
 )
 abstract class ReaderDatabase : RoomDatabase() {
@@ -111,13 +141,27 @@ abstract class ReaderDatabase : RoomDatabase() {
         @Volatile
         private var instance: ReaderDatabase? = null
 
+        /** 1 → 2 只新增书库缓存表，已有进度和标注全部保留 */
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `cached_doc` (" +
+                        "`folderUri` TEXT NOT NULL, " +
+                        "`path` TEXT NOT NULL, " +
+                        "`name` TEXT NOT NULL, " +
+                        "`title` TEXT NOT NULL, " +
+                        "PRIMARY KEY(`folderUri`, `path`))",
+                )
+            }
+        }
+
         fun get(context: Context): ReaderDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
                     context.applicationContext,
                     ReaderDatabase::class.java,
                     "reader.db",
-                ).build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2).build().also { instance = it }
             }
     }
 }

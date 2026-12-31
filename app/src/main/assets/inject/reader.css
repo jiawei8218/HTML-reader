@@ -51,7 +51,7 @@ pre,
 }
 
 ::selection {
-  background: rgba(75, 63, 227, 0.22);
+  background: rgba(20, 87, 63, 0.22);
 }
 
 /* 标注高亮：CSS Custom Highlight API，只做绘制层，不改 DOM。
@@ -72,11 +72,16 @@ pre,
   background-color: rgba(240, 140, 180, 0.45);
 }
 
-@media (prefers-color-scheme: dark) {
-  ::highlight(reader-c0) { background-color: rgba(246, 196, 69, 0.32); }
-  ::highlight(reader-c1) { background-color: rgba(111, 208, 140, 0.32); }
-  ::highlight(reader-c2) { background-color: rgba(111, 168, 245, 0.32); }
-  ::highlight(reader-c3) { background-color: rgba(240, 140, 180, 0.32); }
+/* 是否深色看阅读主题本身（data-reader-theme），而不是系统 prefers-color-scheme：
+   用户在 App 里强制浅色但系统深色时，不该把标注透明度也调淡 */
+html[data-reader-theme="dark"]::highlight(reader-c0) { background-color: rgba(246, 196, 69, 0.32); }
+html[data-reader-theme="dark"]::highlight(reader-c1) { background-color: rgba(111, 208, 140, 0.32); }
+html[data-reader-theme="dark"]::highlight(reader-c2) { background-color: rgba(111, 168, 245, 0.32); }
+html[data-reader-theme="dark"]::highlight(reader-c3) { background-color: rgba(240, 140, 180, 0.32); }
+
+/* 从标注列表跳转后的短暂位置提示 */
+::highlight(reader-flash) {
+  background-color: rgba(20, 87, 63, 0.28);
 }
 
 /* 文档内搜索：其余命中淡黄，当前命中用不透明的橙并压深文字，

@@ -58,6 +58,12 @@
   var root = findScroller();
   var isViewport = root === document.scrollingElement || root === document.documentElement;
 
+  function updateScroller() {
+    var next = findScroller();
+    root = next;
+    isViewport = root === document.scrollingElement || root === document.documentElement;
+  }
+
   function scrollTop() {
     return isViewport ? window.scrollY : root.scrollTop;
   }
@@ -77,31 +83,61 @@
     return r.top - root.getBoundingClientRect().top + root.scrollTop;
   }
 
-  /* ---------- 3. 提取大纲 ---------- */
+  /* ---------- 3. 提取大纲（支持页面 JS 动态补充标题后重新提取） ---------- */
   /* 文档自带的目录/侧栏里的标题要排掉，否则阅读器里会出现两套目录 */
   var SKIP = 'nav,aside,.toc,#toc,.table-of-contents,.toc-nav,.sidebar-nav';
-
-  var allHeadings = document.querySelectorAll('h1,h2,h3,h4,h5');
   var headings = [];
-  for (var i = 0; i < allHeadings.length; i++) {
-    var h = allHeadings[i];
-    var text = (h.innerText || h.textContent || '').replace(/\s+/g, ' ').trim();
-    if (!text) continue;
-    if (h.closest && h.closest(SKIP)) continue;
-    if (!h.id) h.id = 'r-' + i;
-    headings.push(h);
+  var lastOutlineSig = null;
+
+  function collectHeadings() {
+    var all = document.querySelectorAll('h1,h2,h3,h4,h5');
+    var list = [];
+    for (var i = 0; i < all.length; i++) {
+      var h = all[i];
+      var text = (h.innerText || h.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!text) continue;
+      if (h.closest && h.closest(SKIP)) continue;
+      if (!h.id) h.id = 'r-' + i;
+      list.push(h);
+    }
+    return list;
   }
 
-  post({
-    type: 'outline',
-    items: headings.map(function (h) {
+  function postOutline(force) {
+    var items = headings.map(function (h) {
       return {
         id: h.id,
         level: parseInt(h.tagName.charAt(1), 10) || 1,
         text: (h.innerText || h.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80)
       };
-    })
-  });
+    });
+    var sig = JSON.stringify(items);
+    if (!force && sig === lastOutlineSig) return;
+    lastOutlineSig = sig;
+    post({ type: 'outline', items: items });
+  }
+
+  function refreshStructure(force) {
+    wrapTables();
+    updateScroller();
+    headings = collectHeadings();
+    postOutline(force);
+  }
+
+  refreshStructure(true);
+
+  // 有些 HTML 报告的正文和标题是加载后由脚本填充的：DOM 变了要补大纲和表格包裹。
+  // 只监听 childList / characterData（不监听 attributes），避免改 id 和主题属性自触发。
+  if (window.MutationObserver && document.body) {
+    var outlineTimer = null;
+    new MutationObserver(function () {
+      if (outlineTimer) clearTimeout(outlineTimer);
+      outlineTimer = setTimeout(function () {
+        outlineTimer = null;
+        refreshStructure(false);
+      }, 700);
+    }).observe(document.body, { childList: true, characterData: true, subtree: true });
+  }
 
   /* ---------- 4. 上报当前位置（章节 id + 章节内百分比 + 整篇进度） ---------- */
   var lastId = null;
@@ -115,24 +151,39 @@
     return Math.max(0, Math.min(1, st / maxScroll));
   }
 
-  function report() {
+  function report(force) {
+    force = !!force;
     var st = scrollTop();
     var overall = overallRatio();
 
     var now = Date.now();
 
+    if (force && trailTimer) {
+      // 主动定位立即上报最新位置，清掉挂起的节流补报，避免重复
+      clearTimeout(trailTimer);
+      trailTimer = null;
+    }
+
     if (!headings.length) {
-      // 没有标题的文档记不了章节，但整篇进度条还得动
-      if (now - lastSentAt > 600) {
-        lastSentAt = now;
-        post({
-          type: 'position',
-          id: '',
-          text: '',
-          ratio: 0,
-          overall: Math.round(overall * 1000) / 1000
-        });
+      // 没有标题的文档记不了章节：ratio 直接存整篇比例，恢复时用 restoreOverall(ratio)
+      var rounded = Math.round(overall * 1000) / 1000;
+      if (!force && now - lastSentAt <= 600) {
+        if (!trailTimer) {
+          trailTimer = setTimeout(function () {
+            trailTimer = null;
+            report();
+          }, 620);
+        }
+        return;
       }
+      lastSentAt = now;
+      post({
+        type: 'position',
+        id: '',
+        text: '',
+        ratio: rounded,
+        overall: rounded
+      });
       return;
     }
 
@@ -152,7 +203,7 @@
     var ratio = end > start ? (st - start) / (end - start) : 0;
     ratio = Math.max(0, Math.min(1, ratio));
 
-    if (cur.id === lastId && now - lastSentAt <= 600) {
+    if (!force && cur.id === lastId && now - lastSentAt <= 600) {
       // 节流中：补一次尾随上报，保证停手后的最终位置不丢
       if (!trailTimer) {
         trailTimer = setTimeout(function () {
@@ -205,7 +256,7 @@
       var el = document.getElementById(id);
       if (!el) return;
       scrollTo(Math.max(0, offsetOf(el) - 8));
-      report();
+      report(true);
     },
     restore: function (id, ratio) {
       var el = document.getElementById(id);
@@ -215,7 +266,14 @@
       var start = offsetOf(el);
       var end = next ? offsetOf(next) : root.scrollHeight;
       scrollTo(Math.max(0, start + (end - start) * (ratio || 0)));
-      report();
+      report(true);
+    },
+    /** 无标题文档兜底：按整篇滚动比例恢复 */
+    restoreOverall: function (ratio) {
+      var viewport = isViewport ? window.innerHeight : root.clientHeight;
+      var maxScroll = Math.max(0, root.scrollHeight - viewport);
+      scrollTo(Math.max(0, Math.min(maxScroll, maxScroll * (ratio || 0))));
+      report(true);
     }
   };
 })();

@@ -1,6 +1,7 @@
 package com.example.htmlreader
 
 import android.app.Activity
+import android.net.Uri
 import android.os.Bundle
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
@@ -15,7 +16,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
@@ -38,7 +39,22 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun ReaderApp(vm: ReaderViewModel = viewModel()) {
-    var opened by remember { mutableStateOf<DocEntry?>(null) }
+    // 保存路径和根目录 URI，进程被回收重建、折叠配置恢复后仍能回到正在读的那篇文档
+    var openedPath by rememberSaveable { mutableStateOf<String?>(null) }
+    var openedRoot by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val current = openedPath?.let { p ->
+        // 书库列表里能查到就用最新的标题；查不到（例如文档内链跳到列表外的文件）再兜底构造
+        vm.docs.firstOrNull { it.path == p && (openedRoot == null || it.rootUri.toString() == openedRoot) }
+            ?: openedRoot?.let { r ->
+                DocEntry(
+                    name = p.substringAfterLast('/'),
+                    path = p,
+                    title = "",
+                    rootUri = Uri.parse(r),
+                )
+            }
+    }
 
     // 应用外壳的深浅色跟着阅读主题走：用户在页面里选了深色，
     // 顶栏和书库也一起变，不然白顶栏配黑正文会很割裂
@@ -63,15 +79,33 @@ private fun ReaderApp(vm: ReaderViewModel = viewModel()) {
                 if (uri != null) vm.useFolder(uri)
             }
 
-            val current = opened
             if (current == null) {
                 LibraryScreen(
                     vm = vm,
                     onPickFolder = { pickFolder.launch(null) },
-                    onOpen = { opened = it },
+                    onOpen = { doc ->
+                        openedPath = doc.path
+                        openedRoot = doc.rootUri.toString()
+                    },
                 )
             } else {
-                ReaderScreen(doc = current, vm = vm, onBack = { opened = null })
+                ReaderScreen(
+                    doc = current,
+                    vm = vm,
+                    onBack = { openedPath = null },
+                    onOpenDoc = { relPath ->
+                        val rootStr = current.rootUri.toString()
+                        val target = vm.docs.firstOrNull {
+                            it.path == relPath && it.rootUri.toString() == rootStr
+                        } ?: DocEntry(
+                            name = relPath.substringAfterLast('/'),
+                            path = relPath,
+                            title = "",
+                            rootUri = current.rootUri,
+                        )
+                        openedPath = target.path
+                    },
+                )
             }
         }
     }

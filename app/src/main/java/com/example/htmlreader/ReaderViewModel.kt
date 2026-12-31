@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.htmlreader.data.AnnotationEntity
+import com.example.htmlreader.data.CachedDoc
 import com.example.htmlreader.data.DocProgress
 import com.example.htmlreader.data.ReaderDatabase
 import kotlinx.coroutines.Dispatchers
@@ -76,7 +77,7 @@ class ReaderViewModel(app: Application) : AndroidViewModel(app) {
         // 恢复上次授权的目录；takePersistableUriPermission 之后重启依然可读
         prefs.getString(KEY_FOLDER, null)?.let { saved ->
             folderUri = saved
-            rescan(Uri.parse(saved))
+            loadCachedThenScan(Uri.parse(saved))
         }
     }
 
@@ -94,18 +95,52 @@ class ReaderViewModel(app: Application) : AndroidViewModel(app) {
         }
         prefs.edit().putString(KEY_FOLDER, uri.toString()).apply()
         folderUri = uri.toString()
-        rescan(uri)
+        loadCachedThenScan(uri)
     }
 
     fun rescan() {
-        folderUri?.let { rescan(Uri.parse(it)) }
+        folderUri?.let { rescanNow(Uri.parse(it)) }
     }
 
-    private fun rescan(uri: Uri) {
+    /**
+     * 先读上次的扫描缓存让书库秒开，再在后台跑 SAF 扫描刷新。
+     * 没有缓存时才走全屏 loading。
+     */
+    private fun loadCachedThenScan(uri: Uri) {
         viewModelScope.launch {
+            val folder = uri.toString()
+            val cached = withContext(Dispatchers.IO) {
+                runCatching { dao.cachedDocs(folder) }.getOrDefault(emptyList())
+            }
+            // 只在列表还没内容时回填，避免旧缓存覆盖已经扫完的新结果
+            if (docs.isEmpty() && cached.isNotEmpty() && folderUri == folder) {
+                docs = cached
+                    .map { DocEntry(name = it.name, path = it.path, title = it.title, rootUri = uri) }
+                    .sortedBy { it.path.lowercase() }
+            }
+            rescanNow(uri)
+        }
+    }
+
+    private fun rescanNow(uri: Uri) {
+        viewModelScope.launch {
+            val folder = uri.toString()
             scanning = true
-            docs = withContext(Dispatchers.IO) {
-                DocScanner.scan(getApplication(), uri)
+            val result = withContext(Dispatchers.IO) {
+                runCatching { DocScanner.scan(getApplication(), uri) }
+                    .getOrElse { emptyList() }
+            }
+            // 扫描期间用户切换了文件夹，丢弃过期结果
+            if (folderUri == folder) {
+                docs = result
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        dao.replaceCachedDocs(
+                            folder,
+                            result.map { CachedDoc(folder, it.path, it.name, it.title) },
+                        )
+                    }
+                }
             }
             scanning = false
         }
@@ -218,8 +253,8 @@ class ReaderViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
-    suspend fun updateNote(id: Long, note: String) = withContext(Dispatchers.IO) {
-        dao.updateNote(id, note)
+    suspend fun updateNote(id: Long, note: String, color: Int) = withContext(Dispatchers.IO) {
+        dao.updateNote(id, note, color)
     }
 
     suspend fun deleteAnnotation(id: Long) = withContext(Dispatchers.IO) {

@@ -11,6 +11,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -48,6 +49,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -118,7 +120,12 @@ internal val NoteColors = listOf(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ReaderScreen(doc: DocEntry, vm: ReaderViewModel, onBack: () -> Unit) {
+fun ReaderScreen(
+    doc: DocEntry,
+    vm: ReaderViewModel,
+    onBack: () -> Unit,
+    onOpenDoc: (String) -> Unit,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val state = remember(doc.path) { ReaderState() }
@@ -131,12 +138,13 @@ fun ReaderScreen(doc: DocEntry, vm: ReaderViewModel, onBack: () -> Unit) {
     var annoOpen by remember { mutableStateOf(false) }
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
+    var externalUrl by remember { mutableStateOf<String?>(null) }
 
     // 读一次系统深色状态：AUTO 主题据此解析
     val systemDark = isSystemInDarkTheme()
 
-    // 关键：WebView 只创建一次。折叠/展开只改布局，不重建实例，
-    // 否则滚动位置、注入脚本、标注高亮全部丢失。
+    // 关键：同一篇文档内 WebView 只创建一次。折叠/展开只改布局，不重建实例；
+    // 跨文档链接跳转时 doc.path 变了才换实例，避免进度与标注串到旧文档名下。
     val webView = remember(doc.path) {
         createReaderWebView(
             context = context,
@@ -144,6 +152,11 @@ fun ReaderScreen(doc: DocEntry, vm: ReaderViewModel, onBack: () -> Unit) {
             state = state,
             // 页面加载完成时才读取，拿到的一定是当时最新的主题
             themeProvider = { vm.theme.cssName(context.systemInDark()) },
+            onOpenPath = { rel -> onOpenDoc(rel) },
+            onExternalUrl = { url -> externalUrl = url },
+            onUnsupportedFile = { name ->
+                Toast.makeText(context, "暂不支持打开附件：$name", Toast.LENGTH_SHORT).show()
+            },
         ) { id, text, ratio ->
             vm.saveProgress(doc.path, id, text, ratio)
         }
@@ -156,12 +169,16 @@ fun ReaderScreen(doc: DocEntry, vm: ReaderViewModel, onBack: () -> Unit) {
                 state.pendingRestore = saved.headingId to saved.ratio
             }
         }
+        // 进度读完后才允许把页面的上报写库，防止首次「文档顶部」上报覆盖上次的进度
+        state.initialPositionLoaded = true
         state.annotations = vm.annotationsOf(doc.path)
     }
 
     DisposableEffect(webView) {
         onDispose {
-            vm.flushProgress(doc.path, state.lastHeadingId, state.lastHeadingText, state.lastRatio)
+            if (state.initialPositionLoaded && state.pendingRestore == null) {
+                vm.flushProgress(doc.path, state.lastHeadingId, state.lastHeadingText, state.lastRatio)
+            }
             (webView.parent as? ViewGroup)?.removeView(webView)
             webView.destroy()
         }
@@ -171,7 +188,12 @@ fun ReaderScreen(doc: DocEntry, vm: ReaderViewModel, onBack: () -> Unit) {
     LaunchedEffect(state.pageReady, state.pendingRestore) {
         if (!state.pageReady) return@LaunchedEffect
         val (id, ratio) = state.pendingRestore ?: return@LaunchedEffect
-        webView.evaluateJavascript("window.__reader && __reader.restore('$id', $ratio)", null)
+        val js = if (id.isEmpty()) {
+            "window.__reader && __reader.restoreOverall($ratio)"
+        } else {
+            "window.__reader && __reader.restore(${JSONObject.quote(id)}, $ratio)"
+        }
+        webView.evaluateJavascript(js, null)
         state.pendingRestore = null
     }
 
@@ -220,15 +242,29 @@ fun ReaderScreen(doc: DocEntry, vm: ReaderViewModel, onBack: () -> Unit) {
         webView.evaluateJavascript("window.__reader && __reader.searchClear()", null)
     }
 
-    BackHandler(enabled = searchOpen) { closeSearch() }
+    // 系统返回手势：先关搜索 → 再取消选区 → 再退页内历史（如点过页内锚点）→ 最后回书库，
+    // 而不是直接 finish 整个 Activity。弹层打开时由弹层自己的 Dialog 消费返回。
+    BackHandler {
+        when {
+            searchOpen -> closeSearch()
+            state.selection != null -> {
+                state.selection = null
+                webView.evaluateJavascript("window.__reader && __reader.clearSelection()", null)
+            }
+            webView.canGoBack() -> webView.goBack()
+            else -> onBack()
+        }
+    }
 
     LaunchedEffect(dual) {
         // 布局切换后按「章节 + 章节内百分比」恢复，避免按像素恢复错位
         val anchor = state.lastHeadingId ?: return@LaunchedEffect
-        webView.evaluateJavascript(
-            "window.__reader && __reader.restore('$anchor', ${state.lastRatio})",
-            null,
-        )
+        val js = if (anchor.isEmpty()) {
+            "window.__reader && __reader.restoreOverall(${state.lastRatio})"
+        } else {
+            "window.__reader && __reader.restore(${JSONObject.quote(anchor)}, ${state.lastRatio})"
+        }
+        webView.evaluateJavascript(js, null)
     }
 
     fun refreshAnnotations() {
@@ -329,9 +365,9 @@ fun ReaderScreen(doc: DocEntry, vm: ReaderViewModel, onBack: () -> Unit) {
         NoteEditorSheet(
             annotation = annotation,
             onDismiss = { state.editing = null },
-            onSave = { note ->
+            onSave = { note, color ->
                 scope.launch {
-                    vm.updateNote(annotation.id, note)
+                    vm.updateNote(annotation.id, note, color)
                     state.editing = null
                     state.annotations = vm.annotationsOf(doc.path)
                 }
@@ -370,15 +406,39 @@ fun ReaderScreen(doc: DocEntry, vm: ReaderViewModel, onBack: () -> Unit) {
             annotations = state.annotations,
             onDismiss = { annoOpen = false },
             onJump = { annotation ->
+                // 点击列表项只跳回原文并短暂高亮提示，不再弹编辑框挡住正文
                 annoOpen = false
-                state.editing = annotation
                 webView.evaluateJavascript(
                     "window.__reader && __reader.scrollToAnnotation(${annotation.id})",
                     null,
                 )
             },
+            onEdit = { annotation ->
+                state.editing = annotation
+            },
             onExport = {
                 shareMarkdown(context, doc, state.annotations)
+            },
+        )
+    }
+
+    externalUrl?.let { url ->
+        AlertDialog(
+            onDismissRequest = { externalUrl = null },
+            title = { Text("打开外部链接？") },
+            text = { Text(url, maxLines = 3, overflow = TextOverflow.Ellipsis) },
+            confirmButton = {
+                TextButton(onClick = {
+                    externalUrl = null
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                    }.onFailure {
+                        Toast.makeText(context, "没有找到能打开该链接的应用", Toast.LENGTH_SHORT).show()
+                    }
+                }) { Text("用浏览器打开") }
+            },
+            dismissButton = {
+                TextButton(onClick = { externalUrl = null }) { Text("取消") }
             },
         )
     }
@@ -746,10 +806,12 @@ internal fun SelectionBar(
 private fun NoteEditorSheet(
     annotation: AnnotationEntity,
     onDismiss: () -> Unit,
-    onSave: (String) -> Unit,
+    onSave: (String, Int) -> Unit,
     onDelete: () -> Unit,
 ) {
     var text by remember(annotation.id) { mutableStateOf(annotation.note) }
+    var color by remember(annotation.id) { mutableStateOf(annotation.color) }
+    var confirmDelete by remember(annotation.id) { mutableStateOf(false) }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
@@ -768,6 +830,35 @@ private fun NoteEditorSheet(
                 )
             }
             Spacer(Modifier.height(12.dp))
+            Text(
+                text = "颜色",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                NoteColors.forEachIndexed { index, c ->
+                    val selected = color == index
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .clickable { color = index }
+                            .border(
+                                width = if (selected) 2.5.dp else 0.dp,
+                                color = MaterialTheme.colorScheme.primary,
+                                shape = CircleShape,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(Modifier.size(26.dp).clip(CircleShape).background(c))
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
             OutlinedTextField(
                 value = text,
                 onValueChange = { text = it },
@@ -781,13 +872,32 @@ private fun NoteEditorSheet(
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(onClick = onDelete) {
+                TextButton(onClick = { confirmDelete = true }) {
                     Text("删除", color = MaterialTheme.colorScheme.error)
                 }
                 Spacer(Modifier.width(8.dp))
-                Button(onClick = { onSave(text) }) { Text("保存") }
+                Button(onClick = { onSave(text, color) }) { Text("保存") }
             }
         }
+    }
+
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("删除这条标注？") },
+            text = { Text("这条高亮和笔记都会被删除，删除后无法恢复。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    onDelete()
+                }) {
+                    Text("删除", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) { Text("取消") }
+            },
+        )
     }
 }
 
@@ -797,6 +907,7 @@ private fun AnnotationListSheet(
     annotations: List<AnnotationEntity>,
     onDismiss: () -> Unit,
     onJump: (AnnotationEntity) -> Unit,
+    onEdit: (AnnotationEntity) -> Unit,
     onExport: () -> Unit,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -829,17 +940,17 @@ private fun AnnotationListSheet(
                             Modifier
                                 .fillMaxWidth()
                                 .clickable { onJump(annotation) }
-                                .padding(horizontal = 20.dp, vertical = 12.dp)
+                                .padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Box(
                                 Modifier
-                                    .padding(top = 6.dp)
                                     .size(8.dp)
                                     .clip(CircleShape)
                                     .background(NoteColors[annotation.color % NoteColors.size])
                             )
                             Spacer(Modifier.width(12.dp))
-                            Column {
+                            Column(Modifier.weight(1f)) {
                                 Text(
                                     text = annotation.quote,
                                     style = MaterialTheme.typography.bodyMedium,
@@ -855,6 +966,13 @@ private fun AnnotationListSheet(
                                     )
                                 }
                             }
+                            IconButton(onClick = { onEdit(annotation) }) {
+                                Icon(
+                                    Icons.Filled.Edit,
+                                    contentDescription = "编辑标注",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                         HorizontalDivider()
                     }
@@ -867,7 +985,8 @@ private fun AnnotationListSheet(
 /* ---------------- 辅助 ---------------- */
 
 private fun goTo(webView: WebView, id: String) {
-    webView.evaluateJavascript("window.__reader && __reader.goto('$id')", null)
+    // JSONObject.quote 处理 id 里可能包含的引号等字符，防止拼出非法 JS
+    webView.evaluateJavascript("window.__reader && __reader.goto(${JSONObject.quote(id)})", null)
 }
 
 private fun shareMarkdown(
@@ -917,6 +1036,9 @@ private fun createReaderWebView(
     doc: DocEntry,
     state: ReaderState,
     themeProvider: () -> String,
+    onOpenPath: (String) -> Unit,
+    onExternalUrl: (String) -> Unit,
+    onUnsupportedFile: (String) -> Unit,
     onPosition: (String, String, Float) -> Unit,
 ): WebView {
     val loader = WebViewAssetLoader.Builder()
@@ -1011,8 +1133,29 @@ private fun createReaderWebView(
             view: WebView,
             request: WebResourceRequest,
         ): Boolean {
-            // 只读本地书库：外部链接一律拦下，避免阅读状态被带走
-            return !(request.url.scheme == "https" && request.url.host == APP_HOST)
+            val uri = request.url
+            val scheme = uri.scheme.orEmpty()
+
+            // 同源（本机书库映射域名）：页内锚点交给 WebView 自己处理，跨到另一篇 HTML 则切换文档打开
+            if (scheme.equals("https", true) && uri.host == APP_HOST) {
+                val rawPath = uri.path.orEmpty()   // Uri.getPath() 已是解码后的路径，可直接和 doc.path 比
+                if (!rawPath.startsWith(REPORTS_PREFIX)) return false
+                val rel = rawPath.removePrefix(REPORTS_PREFIX)
+                if (rel == doc.path) return false
+                val isHtml = rel.endsWith(".html", ignoreCase = true) ||
+                    rel.endsWith(".htm", ignoreCase = true)
+                if (isHtml) {
+                    onOpenPath(rel)
+                } else {
+                    onUnsupportedFile(rel.substringAfterLast('/'))
+                }
+                return true
+            }
+
+            // 外部链接（http/https/mailto/tel 等）：不静默吞掉，弹确认框后交给浏览器/对应应用
+            if (!request.isForMainFrame) return true   // iframe 里的外部跳转直接拒，不弹窗
+            onExternalUrl(uri.toString())
+            return true
         }
     }
 
@@ -1051,18 +1194,16 @@ private fun onBridgeMessage(
                     .toFloat()
                     .coerceIn(0f, 1f)
                 val id = json.optString("id")
-                if (id.isNotEmpty()) {
-                    val text = json.optString("text")
-                    val ratio = json.optDouble("ratio", 0.0).toFloat()
-                    state.activeId = id
-                    state.lastHeadingId = id
-                    state.lastHeadingText = text
-                    state.lastRatio = ratio
-                    // 首次加载会上报一次「文档顶部」的位置，等恢复完再落库，
-                    // 否则会把上次的进度覆盖成 0
-                    if (state.pendingRestore == null) {
-                        onPosition(id, text, ratio)
-                    }
+                val text = json.optString("text")
+                // 无标题文档时，脚本把整篇比例放在 ratio 字段里回传，headingId 存空串
+                val ratio = json.optDouble("ratio", 0.0).toFloat()
+                if (id.isNotEmpty()) state.activeId = id else state.activeId = null
+                state.lastHeadingId = id
+                state.lastHeadingText = text
+                state.lastRatio = ratio
+                // 旧进度从 DB 读完且恢复流程结束后，才允许落库，避免顶部上报覆盖旧进度
+                if (state.initialPositionLoaded && state.pendingRestore == null) {
+                    onPosition(id, text, ratio)
                 }
             }
 
