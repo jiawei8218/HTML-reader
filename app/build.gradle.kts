@@ -17,8 +17,8 @@ android {
         applicationId = "com.example.htmlreader"
         minSdk = 30
         targetSdk = 35
-        versionCode = 11
-        versionName = "1.1"
+        versionCode = 14
+        versionName = "1.4"
     }
 
     // 签名优先级：

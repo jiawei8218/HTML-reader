@@ -84,6 +84,10 @@ interface ReaderDao {
     @Query("SELECT * FROM annotation WHERE docPath = :path ORDER BY start ASC")
     suspend fun annotationsOf(path: String): List<AnnotationEntity>
 
+    /** 标注页用：全部标注，按文档和原文位置排序，界面再按文档聚合 */
+    @Query("SELECT * FROM annotation ORDER BY docPath ASC, start ASC")
+    fun allAnnotationsFlow(): Flow<List<AnnotationEntity>>
+
     @Query("SELECT * FROM annotation WHERE id = :id")
     suspend fun annotation(id: Long): AnnotationEntity?
 
@@ -141,6 +145,9 @@ interface ReaderDao {
 
     @Query("DELETE FROM cached_doc WHERE folderUri = :folderUri")
     suspend fun clearCachedDocs(folderUri: String)
+
+    @Query("DELETE FROM cached_doc WHERE folderUri = :folderUri AND path = :path")
+    suspend fun deleteCachedDoc(folderUri: String, path: String)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertCachedDocs(items: List<CachedDoc>)

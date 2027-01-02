@@ -4,6 +4,7 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,18 +30,23 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -66,11 +72,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -87,12 +100,19 @@ import kotlin.math.roundToInt
 @Composable
 fun LibraryScreen(
     vm: ReaderViewModel,
+    section: AppSection,
+    onSectionChange: (AppSection) -> Unit,
     onPickFolder: () -> Unit,
     onOpen: (DocEntry) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
+    var preparingShare by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(Unit) {
+        vm.refreshFolderWriteState()
+    }
 
     LaunchedEffect(vm.notice) {
         vm.notice?.let {
@@ -112,7 +132,28 @@ fun LibraryScreen(
         if (uri != null) scope.launch { vm.importBackupFrom(uri) }
     }
 
+    val shareDoc: (DocEntry, Boolean) -> Unit = { doc, toWeChat ->
+        if (!preparingShare) {
+            preparingShare = true
+            scope.launch {
+                try {
+                    val uri = vm.prepareShareUri(doc)
+                    if (uri != null) {
+                        val ok = DocFileActions.startShare(context, uri, doc.name, toWeChat)
+                        if (!ok) {
+                            Toast.makeText(context, "没有找到可接收文件的分享应用", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                } finally {
+                    preparingShare = false
+                }
+            }
+        }
+    }
+
     LibraryContent(
+        section = section,
+        onSectionChange = onSectionChange,
         docs = vm.docs,
         progress = vm.progress,
         annotationCounts = vm.annotationCounts,
@@ -133,15 +174,26 @@ fun LibraryScreen(
             backupLauncher.launch("html-reader-backup-$stamp.json")
         },
         onRestore = { restoreLauncher.launch(arrayOf("application/json", "text/*", "*/*")) },
+        viewMode = vm.libraryView,
+        onViewModeChange = { vm.useLibraryView(it) },
+        folderCanWrite = vm.folderCanWrite,
+        hasWeChat = vm.wechatInstalled,
+        preparingShare = preparingShare,
+        onDeleteDocument = { vm.deleteDoc(it) },
+        onShareDocument = { shareDoc(it, false) },
+        onShareToWeChat = { shareDoc(it, true) },
     )
 }
 
 /**
- * 书库界面本身不依赖 ViewModel，方便单独预览和测试。
- * 内屏 856dp 会自动排成两列，外屏 434dp 是单列。
+ * 书库界面本身不依赖 ViewModel，方便单独预览和 Paparazzi 截图。
+ * 图标视图：自适应封面栅格（手机两列、内屏多列）；
+ * 文件列表视图：按文件展示文件名、目录、大小、日期与快捷分享/删除操作。
  */
 @Composable
 fun LibraryContent(
+    section: AppSection = AppSection.LIBRARY,
+    onSectionChange: (AppSection) -> Unit = {},
     docs: List<DocEntry>,
     progress: Map<String, DocProgress>,
     annotationCounts: Map<String, Int>,
@@ -159,6 +211,14 @@ fun LibraryContent(
     onClearAnnotations: (DocEntry) -> Unit = {},
     onBackup: () -> Unit = {},
     onRestore: () -> Unit = {},
+    viewMode: LibraryView = LibraryView.ICON,
+    onViewModeChange: (LibraryView) -> Unit = {},
+    folderCanWrite: Boolean = true,
+    hasWeChat: Boolean = true,
+    preparingShare: Boolean = false,
+    onDeleteDocument: (DocEntry) -> Unit = {},
+    onShareDocument: (DocEntry) -> Unit = {},
+    onShareToWeChat: (DocEntry) -> Unit = {},
 ) {
     var menuOpen by remember { mutableStateOf(false) }
 
@@ -171,6 +231,7 @@ fun LibraryContent(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
+            Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -217,8 +278,23 @@ fun LibraryContent(
                         tonalElevation = 0.dp,
                         shadowElevation = 12.dp,
                     ) {
+                        if (hasFolder && !folderCanWrite) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        "开启写入权限",
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                },
+                                onClick = {
+                                    menuOpen = false
+                                    onPickFolder()
+                                },
+                            )
+                        }
                         DropdownMenuItem(
-                            text = { Text("更换文件夹") },
+                            text = { Text("更换书库文件夹") },
                             onClick = {
                                 menuOpen = false
                                 onPickFolder()
@@ -277,6 +353,14 @@ fun LibraryContent(
                     }
                 }
             }
+                SectionSwitcher(
+                    selected = section,
+                    onSelect = onSectionChange,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 22.dp, end = 16.dp, bottom = 10.dp),
+                )
+            }
         },
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
@@ -299,7 +383,7 @@ fun LibraryContent(
                     onAction = onRefresh,
                 )
 
-                else -> LibraryGrid(
+                else -> LibraryBrowser(
                     docs = docs,
                     progress = progress,
                     annotationCounts = annotationCounts,
@@ -307,8 +391,17 @@ fun LibraryContent(
                     onQueryChange = onQueryChange,
                     sort = sort,
                     onOpen = onOpen,
+                    viewMode = viewMode,
+                    onViewModeChange = onViewModeChange,
+                    folderCanWrite = folderCanWrite,
+                    hasWeChat = hasWeChat,
+                    preparingShare = preparingShare,
+                    onPickFolder = onPickFolder,
                     onResetProgress = onResetProgress,
                     onClearAnnotations = onClearAnnotations,
+                    onDeleteDocument = onDeleteDocument,
+                    onShareDocument = onShareDocument,
+                    onShareToWeChat = onShareToWeChat,
                 )
             }
         }
@@ -316,7 +409,7 @@ fun LibraryContent(
 }
 
 @Composable
-private fun CircleActionButton(
+internal fun CircleActionButton(
     icon: ImageVector,
     contentDescription: String,
     onClick: () -> Unit,
@@ -340,7 +433,7 @@ private fun CircleActionButton(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun LibraryGrid(
+private fun LibraryBrowser(
     docs: List<DocEntry>,
     progress: Map<String, DocProgress>,
     annotationCounts: Map<String, Int>,
@@ -348,37 +441,27 @@ private fun LibraryGrid(
     onQueryChange: (String) -> Unit,
     sort: LibrarySort,
     onOpen: (DocEntry) -> Unit,
+    viewMode: LibraryView,
+    onViewModeChange: (LibraryView) -> Unit,
+    folderCanWrite: Boolean,
+    hasWeChat: Boolean,
+    preparingShare: Boolean,
+    onPickFolder: () -> Unit,
     onResetProgress: (DocEntry) -> Unit,
     onClearAnnotations: (DocEntry) -> Unit,
+    onDeleteDocument: (DocEntry) -> Unit,
+    onShareDocument: (DocEntry) -> Unit,
+    onShareToWeChat: (DocEntry) -> Unit,
 ) {
     var actionDoc by remember { mutableStateOf<DocEntry?>(null) }
     var detailDoc by remember { mutableStateOf<DocEntry?>(null) }
     var confirmResetDoc by remember { mutableStateOf<DocEntry?>(null) }
     var confirmClearDoc by remember { mutableStateOf<DocEntry?>(null) }
+    var confirmDeleteDoc by remember { mutableStateOf<DocEntry?>(null) }
 
     val collator = remember { Collator.getInstance(Locale.CHINA) }
-
     val visible = remember(docs, progress, query, sort) {
-        val keyword = query.trim()
-        val filtered = if (keyword.isEmpty()) {
-            docs
-        } else {
-            docs.filter {
-                it.display.contains(keyword, ignoreCase = true) ||
-                    it.path.contains(keyword, ignoreCase = true)
-            }
-        }
-        when (sort) {
-            LibrarySort.RECENT -> filtered.sortedWith(
-                compareByDescending<DocEntry> { progress[it.path]?.updatedAt ?: 0L }
-                    .thenBy { it.path.lowercase() }
-            )
-
-            LibrarySort.NAME -> filtered.sortedWith(Comparator { a, b ->
-                val byTitle = collator.compare(a.display, b.display)
-                if (byTitle != 0) byTitle else a.path.compareTo(b.path)
-            })
-        }
+        filterAndSortDocs(docs, progress, query, sort, collator)
     }
 
     val latest = remember(docs, progress) {
@@ -387,18 +470,33 @@ private fun LibraryGrid(
     }
 
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = 320.dp),
+        columns = if (viewMode == LibraryView.ICON) {
+            GridCells.Adaptive(minSize = 164.dp)
+        } else {
+            GridCells.Fixed(1)
+        },
         contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 32.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(11.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
-        item(span = { GridItemSpan(maxLineSpan) }) {
+        item(key = "search", span = { GridItemSpan(maxLineSpan) }) {
             SearchField(query = query, onQueryChange = onQueryChange)
         }
 
-        if (latest != null && query.isBlank()) {
-            item(span = { GridItemSpan(maxLineSpan) }) {
+        item(key = "view-switch", span = { GridItemSpan(maxLineSpan) }) {
+            LibraryViewSwitcher(viewMode = viewMode, onChange = onViewModeChange)
+        }
+
+        if (!folderCanWrite) {
+            item(key = "readonly-banner", span = { GridItemSpan(maxLineSpan) }) {
+                ReadOnlyBanner(onAuthorize = onPickFolder)
+            }
+        }
+
+        // 图标视图突出「继续阅读」书架卡；文件列表视图优先把行密度留给文件本身
+        if (latest != null && query.isBlank() && viewMode == LibraryView.ICON) {
+            item(key = "continue", span = { GridItemSpan(maxLineSpan) }) {
                 ContinueCard(
                     doc = latest,
                     progress = progress[latest.path],
@@ -407,9 +505,9 @@ private fun LibraryGrid(
             }
         }
 
-        item(span = { GridItemSpan(maxLineSpan) }) {
+        item(key = "section-header", span = { GridItemSpan(maxLineSpan) }) {
             Row(
-                Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 10.dp, bottom = 2.dp),
+                Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -418,6 +516,14 @@ private fun LibraryGrid(
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Spacer(Modifier.weight(1f))
+                if (preparingShare) {
+                    Text(
+                        text = "正在准备文件…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(end = 10.dp),
+                    )
+                }
                 Text(
                     text = "${visible.size} 篇",
                     style = MaterialTheme.typography.bodySmall,
@@ -427,82 +533,73 @@ private fun LibraryGrid(
         }
 
         items(visible, key = { it.path }) { doc ->
-            DocCard(
-                doc = doc,
-                progress = progress[doc.path],
-                noteCount = annotationCounts[doc.path] ?: 0,
-                onClick = { onOpen(doc) },
-                onLongClick = { actionDoc = doc },
-                onMoreClick = { actionDoc = doc },
-            )
+            when (viewMode) {
+                LibraryView.ICON -> DocIconCard(
+                    doc = doc,
+                    progress = progress[doc.path],
+                    noteCount = annotationCounts[doc.path] ?: 0,
+                    preparingShare = preparingShare,
+                    onClick = { onOpen(doc) },
+                    onLongClick = { actionDoc = doc },
+                    onMoreClick = { actionDoc = doc },
+                    onShareClick = { onShareDocument(doc) },
+                )
+
+                LibraryView.LIST -> DocListRow(
+                    doc = doc,
+                    progress = progress[doc.path],
+                    noteCount = annotationCounts[doc.path] ?: 0,
+                    preparingShare = preparingShare,
+                    onClick = { onOpen(doc) },
+                    onLongClick = { actionDoc = doc },
+                    onMoreClick = { actionDoc = doc },
+                    onShareClick = { onShareDocument(doc) },
+                    onDeleteClick = { confirmDeleteDoc = doc },
+                )
+            }
         }
     }
 
     actionDoc?.let { doc ->
-        val notes = annotationCounts[doc.path] ?: 0
         ModalBottomSheet(
             onDismissRequest = { actionDoc = null },
             containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
         ) {
-            Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 20.dp)) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    BookCover(
-                        title = doc.display,
-                        path = doc.path,
-                        modifier = Modifier.width(44.dp).height(60.dp),
-                    )
-                    Spacer(Modifier.width(14.dp))
-                    Column {
-                        Text(
-                            text = doc.display,
-                            style = MaterialTheme.typography.titleSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            text = buildString {
-                                append("已读 ${((progress[doc.path]?.ratio ?: 0f) * 100).roundToInt()}%")
-                                append(" · ").append(notes).append(" 条标注")
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
-                DocActionRow(
-                    icon = Icons.Filled.Refresh,
-                    title = "从头开始读",
-                    subtitle = "清除这篇的阅读进度，保留标注",
-                    onClick = {
-                        actionDoc = null
-                        confirmResetDoc = doc
-                    },
-                )
-                DocActionRow(
-                    icon = Icons.Filled.Delete,
-                    title = if (notes > 0) "清除该篇标注（$notes 条）" else "清除该篇标注",
-                    subtitle = "删除这篇文档的所有高亮与笔记",
-                    enabled = notes > 0,
-                    onClick = {
-                        actionDoc = null
-                        confirmClearDoc = doc
-                    },
-                )
-                DocActionRow(
-                    icon = Icons.Filled.Info,
-                    title = "查看文件详情",
-                    subtitle = "路径、阅读进度与标注统计",
-                    onClick = {
-                        actionDoc = null
-                        detailDoc = doc
-                    },
-                )
-            }
+            DocActionSheetContent(
+                doc = doc,
+                progress = progress[doc.path],
+                noteCount = annotationCounts[doc.path] ?: 0,
+                hasWeChat = hasWeChat,
+                preparingShare = preparingShare,
+                onOpenDoc = {
+                    actionDoc = null
+                    onOpen(doc)
+                },
+                onShareToWeChat = {
+                    actionDoc = null
+                    onShareToWeChat(doc)
+                },
+                onShareDocument = {
+                    actionDoc = null
+                    onShareDocument(doc)
+                },
+                onResetProgress = {
+                    actionDoc = null
+                    confirmResetDoc = doc
+                },
+                onClearAnnotations = {
+                    actionDoc = null
+                    confirmClearDoc = doc
+                },
+                onShowDetails = {
+                    actionDoc = null
+                    detailDoc = doc
+                },
+                onDelete = {
+                    actionDoc = null
+                    confirmDeleteDoc = doc
+                },
+            )
         }
     }
 
@@ -514,10 +611,20 @@ private fun LibraryGrid(
             shape = RoundedCornerShape(24.dp),
             title = { Text("文件详情") },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     DetailLine("标题", doc.display)
                     Spacer(Modifier.height(10.dp))
+                    DetailLine("文件名", doc.name)
+                    Spacer(Modifier.height(10.dp))
                     DetailLine("相对路径", doc.path)
+                    if (doc.sizeBytes > 0) {
+                        Spacer(Modifier.height(10.dp))
+                        DetailLine("文件大小", formatFileSize(doc.sizeBytes))
+                    }
+                    if (doc.lastModified > 0) {
+                        Spacer(Modifier.height(10.dp))
+                        DetailLine("最后修改", formatFullDate(doc.lastModified))
+                    }
                     Spacer(Modifier.height(10.dp))
                     DetailLine(
                         label = "阅读状态",
@@ -528,13 +635,9 @@ private fun LibraryGrid(
                                 append("已读 ${(p.ratio * 100).roundToInt()}%")
                                 if (!p.headingText.isNullOrBlank()) append(" · ").append(p.headingText)
                             }
-                            append(" · ").append(annotationCounts[doc.path] ?: 0).append(" 条标注")
+                            append(" · ").append(annotationCounts[doc.path] ?: 0).append(" 条笔记")
                         },
                     )
-                    if (doc.name != doc.display) {
-                        Spacer(Modifier.height(10.dp))
-                        DetailLine("文件名", doc.name)
-                    }
                 }
             },
             confirmButton = {
@@ -549,7 +652,7 @@ private fun LibraryGrid(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
             shape = RoundedCornerShape(24.dp),
             title = { Text("从头开始读？") },
-            text = { Text("将清除《${doc.display}》的阅读进度，已有标注会保留。") },
+            text = { Text("将清除《${doc.display}》的阅读进度，已有笔记会保留。") },
             confirmButton = {
                 TextButton(onClick = {
                     onResetProgress(doc)
@@ -567,8 +670,8 @@ private fun LibraryGrid(
             onDismissRequest = { confirmClearDoc = null },
             containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
             shape = RoundedCornerShape(24.dp),
-            title = { Text("清除该篇全部标注？") },
-            text = { Text("《${doc.display}》的 ${annotationCounts[doc.path] ?: 0} 条高亮和笔记会被删除，删除后无法恢复。") },
+            title = { Text("清除该篇全部笔记？") },
+            text = { Text("《${doc.display}》的 ${annotationCounts[doc.path] ?: 0} 条笔记会被删除，删除后无法恢复。") },
             confirmButton = {
                 TextButton(onClick = {
                     onClearAnnotations(doc)
@@ -579,6 +682,357 @@ private fun LibraryGrid(
                 TextButton(onClick = { confirmClearDoc = null }) { Text("取消") }
             },
         )
+    }
+
+    confirmDeleteDoc?.let { doc ->
+        DeleteDocumentDialog(
+            doc = doc,
+            noteCount = annotationCounts[doc.path] ?: 0,
+            folderCanWrite = folderCanWrite,
+            onConfirm = { onDeleteDocument(doc) },
+            onDismiss = { confirmDeleteDoc = null },
+        )
+    }
+}
+
+@Composable
+internal fun DocActionSheetContent(
+    doc: DocEntry,
+    progress: DocProgress?,
+    noteCount: Int,
+    hasWeChat: Boolean,
+    preparingShare: Boolean,
+    onOpenDoc: () -> Unit,
+    onShareToWeChat: () -> Unit,
+    onShareDocument: () -> Unit,
+    onResetProgress: () -> Unit,
+    onClearAnnotations: () -> Unit,
+    onShowDetails: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .padding(bottom = 16.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BookCover(
+                title = doc.display,
+                path = doc.path,
+                modifier = Modifier.width(44.dp).height(60.dp),
+            )
+            Spacer(Modifier.width(14.dp))
+            Column {
+                Text(
+                    text = doc.display,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = doc.path,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "已读 ${((progress?.ratio ?: 0f) * 100).roundToInt()}% · $noteCount 条笔记",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        DocActionRow(
+            icon = Icons.AutoMirrored.Filled.ArrowForward,
+            title = "打开阅读",
+            subtitle = if ((progress?.ratio ?: 0f) > 0.01f) "从上次位置继续阅读" else "从头开始阅读",
+            onClick = onOpenDoc,
+        )
+        if (hasWeChat) {
+            DocActionRow(
+                icon = AppIcons.WeChat,
+                title = "分享到微信",
+                subtitle = "把 .html 原文件作为文件发送给微信好友",
+                enabled = !preparingShare,
+                onClick = onShareToWeChat,
+            )
+        }
+        DocActionRow(
+            icon = Icons.Filled.Share,
+            title = if (hasWeChat) "通过其他应用分享" else "分享文件",
+            subtitle = "调起系统分享面板发送原文件",
+            enabled = !preparingShare,
+            onClick = onShareDocument,
+        )
+        DocActionRow(
+            icon = Icons.Filled.Refresh,
+            title = "从头开始读",
+            subtitle = "清除这篇的阅读进度，保留笔记和文件",
+            onClick = onResetProgress,
+        )
+        DocActionRow(
+            icon = Icons.Filled.Close,
+            title = if (noteCount > 0) "清除该篇笔记（$noteCount 条）" else "清除该篇笔记",
+            subtitle = "删除这篇文档的所有笔记",
+            enabled = noteCount > 0,
+            onClick = onClearAnnotations,
+        )
+        DocActionRow(
+            icon = Icons.Filled.Info,
+            title = "查看文件详情",
+            subtitle = "路径、大小、阅读进度与笔记统计",
+            onClick = onShowDetails,
+        )
+        HorizontalDivider(
+            modifier = Modifier.padding(horizontal = 22.dp, vertical = 4.dp),
+            color = MaterialTheme.colorScheme.outlineVariant,
+        )
+        DocActionRow(
+            icon = Icons.Filled.Delete,
+            title = "删除文件",
+            subtitle = "从原文件夹删除 HTML 原文件（不可恢复）",
+            danger = true,
+            onClick = onDelete,
+        )
+    }
+}
+
+@Composable
+internal fun DeleteDocumentDialog(
+    doc: DocEntry,
+    noteCount: Int,
+    folderCanWrite: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+        shape = RoundedCornerShape(24.dp),
+        title = { Text("删除这个 HTML 文件？") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("将从原文件夹永久删除以下文件，同时清除它的阅读进度与 $noteCount 条笔记：")
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                        Text(
+                            text = doc.name,
+                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = doc.path,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "只删除选中的 HTML 文件，不删除同名 _files 资源目录。删除后无法撤销。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (!folderCanWrite) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "提示：当前目录是只读授权，删除可能失败；请先在「⋮ → 开启写入权限」中授权。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                onConfirm()
+                onDismiss()
+            }) { Text("删除原文件", color = MaterialTheme.colorScheme.error) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+internal fun filterAndSortDocs(
+    docs: List<DocEntry>,
+    progress: Map<String, DocProgress>,
+    query: String,
+    sort: LibrarySort,
+    collator: Collator = Collator.getInstance(Locale.CHINA),
+): List<DocEntry> {
+    val keyword = query.trim()
+    val filtered = if (keyword.isEmpty()) {
+        docs
+    } else {
+        docs.filter {
+            it.display.contains(keyword, ignoreCase = true) ||
+                it.name.contains(keyword, ignoreCase = true) ||
+                it.path.contains(keyword, ignoreCase = true)
+        }
+    }
+    return when (sort) {
+        LibrarySort.RECENT -> filtered.sortedWith(
+            compareByDescending<DocEntry> { progress[it.path]?.updatedAt ?: 0L }
+                .thenBy { it.path.lowercase() }
+        )
+
+        LibrarySort.NAME -> filtered.sortedWith(Comparator { a, b ->
+            val byTitle = collator.compare(a.display, b.display)
+            if (byTitle != 0) byTitle else a.path.compareTo(b.path)
+        })
+    }
+}
+
+/** 顶层双页签：书库 / 笔记，与视图切换胶囊保持同一视觉语言 */
+@Composable
+internal fun SectionSwitcher(
+    selected: AppSection,
+    onSelect: (AppSection) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(13.dp),
+        modifier = modifier.height(40.dp),
+    ) {
+        Row(Modifier.padding(3.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            AppSection.entries.forEach { item ->
+                val active = item == selected
+                val shape = RoundedCornerShape(10.dp)
+                Surface(
+                    color = if (active) MaterialTheme.colorScheme.surfaceContainerLowest else Color.Transparent,
+                    shape = shape,
+                    shadowElevation = if (active) 1.dp else 0.dp,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(shape)
+                            .clickable { onSelect(item) },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Text(
+                            text = item.label,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = if (active) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibraryViewSwitcher(
+    viewMode: LibraryView,
+    onChange: (LibraryView) -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(13.dp),
+        modifier = Modifier.fillMaxWidth().height(40.dp),
+    ) {
+        Row(Modifier.padding(3.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            LibraryView.entries.forEach { mode ->
+                val selected = mode == viewMode
+                val shape = RoundedCornerShape(10.dp)
+                Surface(
+                    color = if (selected) MaterialTheme.colorScheme.surfaceContainerLowest else Color.Transparent,
+                    shape = shape,
+                    shadowElevation = if (selected) 1.dp else 0.dp,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(shape)
+                            .clickable { onChange(mode) },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            imageVector = if (mode == LibraryView.ICON) AppIcons.Grid else AppIcons.FileList,
+                            contentDescription = null,
+                            tint = if (selected) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = mode.label,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = if (selected) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReadOnlyBanner(onAuthorize: () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            Modifier.padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Icons.Filled.Lock,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.tertiary,
+                modifier = Modifier.size(17.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "当前为只读授权，删除原文件前需开启写入权限",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                onClick = onAuthorize,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+                Text("去授权", style = MaterialTheme.typography.labelLarge)
+            }
+        }
     }
 }
 
@@ -595,13 +1049,19 @@ private fun DocActionRow(
     title: String,
     subtitle: String,
     enabled: Boolean = true,
+    danger: Boolean = false,
     onClick: () -> Unit,
 ) {
+    val accent = when {
+        !enabled -> MaterialTheme.colorScheme.outline
+        danger -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.primary
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 22.dp, vertical = 11.dp),
+            .padding(horizontal = 22.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
@@ -609,15 +1069,18 @@ private fun DocActionRow(
                 .size(38.dp)
                 .clip(RoundedCornerShape(11.dp))
                 .background(
-                    if (enabled) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                    else MaterialTheme.colorScheme.surfaceContainerHigh
+                    when {
+                        !enabled -> MaterialTheme.colorScheme.surfaceContainerHigh
+                        danger -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
+                        else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                    }
                 ),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 icon,
                 contentDescription = null,
-                tint = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                tint = accent,
                 modifier = Modifier.size(20.dp),
             )
         }
@@ -626,7 +1089,11 @@ private fun DocActionRow(
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyLarge,
-                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline,
+                color = when {
+                    !enabled -> MaterialTheme.colorScheme.outline
+                    danger -> MaterialTheme.colorScheme.error
+                    else -> MaterialTheme.colorScheme.onSurface
+                },
             )
             Text(
                 text = subtitle,
@@ -638,9 +1105,14 @@ private fun DocActionRow(
 }
 
 @Composable
-private fun SearchField(query: String, onQueryChange: (String) -> Unit) {
+internal fun SearchField(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    placeholder: String = "搜索标题、文件名或路径",
+) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .height(40.dp)
             .clip(RoundedCornerShape(12.dp))
@@ -668,7 +1140,7 @@ private fun SearchField(query: String, onQueryChange: (String) -> Unit) {
                 Box(contentAlignment = Alignment.CenterStart) {
                     if (query.isEmpty()) {
                         Text(
-                            text = "搜索标题或路径",
+                            text = placeholder,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -697,6 +1169,310 @@ private fun SearchField(query: String, onQueryChange: (String) -> Unit) {
     }
 }
 
+/** 图标视图：封面大图居中，配合 2 行标题、目录与进度，像书架也像应用图标墙 */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun DocIconCard(
+    doc: DocEntry,
+    progress: DocProgress?,
+    noteCount: Int,
+    preparingShare: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onMoreClick: () -> Unit,
+    onShareClick: () -> Unit,
+) {
+    val hasProgress = progress != null && progress.ratio > 0.01f
+    val ratio = if (hasProgress) progress.ratio else 0f
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
+        shadowElevation = 0.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                .padding(start = 12.dp, end = 12.dp, top = 14.dp, bottom = 9.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Box(Modifier.width(76.dp).height(98.dp)) {
+                BookCover(
+                    title = doc.display,
+                    path = doc.path,
+                    modifier = Modifier.matchParentSize(),
+                )
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant),
+                    shadowElevation = 1.dp,
+                    modifier = Modifier.align(Alignment.BottomEnd).offset(x = 7.dp, y = 2.dp),
+                ) {
+                    Text(
+                        text = if (doc.name.endsWith(".htm", ignoreCase = true)) "HTM" else "HTML",
+                        fontSize = 7.5.sp,
+                        lineHeight = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Box(Modifier.fillMaxWidth().height(38.dp), contentAlignment = Alignment.TopCenter) {
+                Text(
+                    text = doc.display,
+                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp, lineHeight = 19.sp),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = parentFolderLabel(doc.path),
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(8.dp))
+            SlimProgressBar(
+                progress = ratio,
+                height = 2.5.dp,
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f),
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = when {
+                        noteCount > 0 -> "$noteCount 条笔记"
+                        hasProgress -> "已读 ${(ratio * 100).roundToInt()}%"
+                        else -> "未读"
+                    },
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    color = if (hasProgress) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                CompactRowIcon(
+                    icon = Icons.Filled.Share,
+                    contentDescription = "分享文件",
+                    enabled = !preparingShare,
+                    onClick = onShareClick,
+                    boxSize = 30,
+                )
+                CompactRowIcon(
+                    icon = Icons.Filled.MoreVert,
+                    contentDescription = "更多操作",
+                    onClick = onMoreClick,
+                    boxSize = 30,
+                )
+            }
+        }
+    }
+}
+
+/** 文件列表视图：类似文件管理器，直接看到文件名、目录、大小、日期和分享/删除按钮 */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun DocListRow(
+    doc: DocEntry,
+    progress: DocProgress?,
+    noteCount: Int,
+    preparingShare: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onMoreClick: () -> Unit,
+    onShareClick: () -> Unit,
+    onDeleteClick: () -> Unit,
+) {
+    val hasProgress = progress != null && progress.ratio > 0.01f
+    val ratio = if (hasProgress) progress.ratio else 0f
+    val meta = remember(doc) {
+        buildString {
+            append(parentFolderLabel(doc.path))
+            if (doc.sizeBytes > 0) append(" · ").append(formatFileSize(doc.sizeBytes))
+            if (doc.lastModified > 0) append(" · ").append(formatShortDate(doc.lastModified))
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
+        shadowElevation = 0.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                .padding(start = 12.dp, end = 6.dp, top = 11.dp, bottom = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            HtmlFileBadge(Modifier.width(40.dp).height(48.dp))
+            Spacer(Modifier.width(11.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = doc.name,
+                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.5.sp, lineHeight = 20.sp),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = meta,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(5.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SlimProgressBar(
+                        progress = ratio,
+                        height = 3.dp,
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.75f),
+                        modifier = Modifier.width(42.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = buildString {
+                            append(if (hasProgress) "已读 ${(ratio * 100).roundToInt()}%" else "未读")
+                            if (noteCount > 0) append(" · ").append(noteCount).append(" 笔记")
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                        color = if (hasProgress) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Spacer(Modifier.width(2.dp))
+            CompactRowIcon(
+                icon = Icons.Filled.Share,
+                contentDescription = "分享文件",
+                enabled = !preparingShare,
+                onClick = onShareClick,
+            )
+            CompactRowIcon(
+                icon = Icons.Filled.Delete,
+                contentDescription = "删除文件",
+                tint = MaterialTheme.colorScheme.error.copy(alpha = 0.9f),
+                onClick = onDeleteClick,
+            )
+            CompactRowIcon(
+                icon = Icons.Filled.MoreVert,
+                contentDescription = "更多操作",
+                onClick = onMoreClick,
+                boxSize = 34,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CompactRowIcon(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    tint: Color? = null,
+    boxSize: Int = 36,
+) {
+    Box(
+        modifier = Modifier
+            .size(boxSize.dp)
+            .clip(CircleShape)
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            icon,
+            contentDescription = contentDescription,
+            tint = when {
+                !enabled -> MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                tint != null -> tint
+                else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
+            },
+            modifier = Modifier.size(17.dp),
+        )
+    }
+}
+
+/** 文件列表用的小号 HTML 文件徽标：右上角折角 + </> 代码符号 */
+@Composable
+private fun HtmlFileBadge(modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(11.dp)
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(
+                Brush.linearGradient(
+                    listOf(
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f),
+                        MaterialTheme.colorScheme.primaryContainer,
+                    )
+                )
+            )
+            .border(0.7.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.14f), shape),
+    ) {
+        Canvas(Modifier.align(Alignment.TopEnd).size(13.dp)) {
+            val fold = Path().apply {
+                moveTo(0f, 0f)
+                lineTo(size.width, size.height)
+                lineTo(0f, size.height)
+                close()
+            }
+            drawPath(fold, Color.White.copy(alpha = 0.8f))
+        }
+        Column(
+            Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                text = "</>",
+                fontFamily = FontFamily.Monospace,
+                fontSize = 13.sp,
+                lineHeight = 15.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+                text = "HTML",
+                fontSize = 7.sp,
+                lineHeight = 9.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.4.sp,
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.78f),
+            )
+        }
+    }
+}
+
+private fun formatShortDate(at: Long): String =
+    SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date(at))
+
+private fun formatFullDate(at: Long): String =
+    SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(at))
+
 @Composable
 private fun ContinueCard(doc: DocEntry, progress: DocProgress?, onOpen: () -> Unit) {
     val shape = RoundedCornerShape(24.dp)
@@ -718,7 +1494,6 @@ private fun ContinueCard(doc: DocEntry, progress: DocProgress?, onOpen: () -> Un
                 )
             ),
     ) {
-        // 右上柔光圆层叠，营造纸张般的纵深而不是死板的色块
         Box(
             Modifier
                 .align(Alignment.TopEnd)
@@ -774,25 +1549,12 @@ private fun ContinueCard(doc: DocEntry, progress: DocProgress?, onOpen: () -> Un
                 )
             }
             Spacer(Modifier.width(18.dp))
-            // 像一本放在书架上的实体书：底部垫一层浅色书页厚度，再压一张奶白纸面封面
-            Box(Modifier.width(80.dp).height(110.dp)) {
-                Box(
-                    Modifier
-                        .matchParentSize()
-                        .padding(start = 3.dp, top = 4.dp)
-                        .clip(RoundedCornerShape(topStart = 3.dp, topEnd = 7.dp, bottomEnd = 7.dp, bottomStart = 3.dp))
-                        .background(Color(0xFFD7E5DC))
-                )
-                BookCover(
-                    title = doc.display,
-                    path = doc.path,
-                    coverIndex = 1,
-                    modifier = Modifier
-                        .matchParentSize()
-                        .padding(bottom = 3.dp)
-                        .offset(x = (-1).dp, y = (-1).dp),
-                )
-            }
+            BookCover(
+                title = doc.display,
+                path = doc.path,
+                coverIndex = 1,
+                modifier = Modifier.width(78.dp).height(104.dp),
+            )
         }
     }
 }
@@ -800,26 +1562,24 @@ private fun ContinueCard(doc: DocEntry, progress: DocProgress?, onOpen: () -> Un
 private data class CoverPalette(
     val top: Color,
     val bottom: Color,
-    val ink: Color,
+    val paper: Color,
+    val fold: Color,
+    val line: Color,
     val accent: Color,
 )
 
+/** 文档图标配色：翠绿、湖蓝的深色底与薄荷、暖沙、苔绿的浅色底搭配，白色纸页都能压住 */
 private val CoverPalettes = listOf(
-    // 0 墨绿
-    CoverPalette(Color(0xFF2B7D5F), Color(0xFF164B38), Color(0xFFF4FBF7), Color(0xFFF2C14E)),
-    // 1 米白纸面
-    CoverPalette(Color(0xFFF6F9F4), Color(0xFFE3EEE5), Color(0xFF165C43), Color(0xFFD39B32)),
-    // 2 青灰松绿
-    CoverPalette(Color(0xFF3E6D70), Color(0xFF23484C), Color(0xFFEBF6F5), Color(0xFFA8E0CC)),
-    // 3 浅燕麦（柔和纸调，不做成沉重棕块）
-    CoverPalette(Color(0xFFF3ECDD), Color(0xFFE5D9C2), Color(0xFF4A3822), Color(0xFFC47A4D)),
-    // 4 浅鼠尾草绿
-    CoverPalette(Color(0xFFDCECE2), Color(0xFFC2DFCE), Color(0xFF14573F), Color(0xFF165C43)),
+    CoverPalette(Color(0xFF2F8D69), Color(0xFF175C44), Color(0xFFF8FCF9), Color(0xFFD5EADF), Color(0xFF8FBCA8), Color(0xFFF2BE55)),
+    CoverPalette(Color(0xFFC2E6D1), Color(0xFF9ACEB4), Color(0xFFFCFFFD), Color(0xFFD6EADD), Color(0xFF7FAE99), Color(0xFFDD9E36)),
+    CoverPalette(Color(0xFF4E868C), Color(0xFF2D5E65), Color(0xFFF4FAF9), Color(0xFFC7E0DE), Color(0xFF82ACAF), Color(0xFFF1BA5C)),
+    CoverPalette(Color(0xFFF1E4CE), Color(0xFFDAC4A0), Color(0xFFFFFDF8), Color(0xFFE6D4B7), Color(0xFFB39977), Color(0xFFC87848)),
+    CoverPalette(Color(0xFF7BA382), Color(0xFF557D5C), Color(0xFFF9FCF8), Color(0xFFD5E4D6), Color(0xFF98B59C), Color(0xFFF0C064)),
 )
 
 /**
- * 书封缩略块：不对称圆角模拟左侧书脊，叠一条书脊高光与装饰色带。
- * 用标题首字做大字封面字（像精装书封面题字），比塞一长串小字耐看得多。
+ * 文档图标：圆角彩色底板 + 白色折角纸页 + 三条文字线，其中一条用琥珀色标出。
+ * 所有尺寸共用同一套比例，列表小图标和书库大图标都能保持清晰，不再用大字压封面。
  */
 @Composable
 internal fun BookCover(
@@ -828,181 +1588,97 @@ internal fun BookCover(
     modifier: Modifier = Modifier,
     coverIndex: Int? = null,
 ) {
-    val index = coverIndex ?: ((path.hashCode() and 0x7fffffff) % CoverPalettes.size)
+    val hashSource = path.ifEmpty { title }
+    val index = coverIndex ?: ((hashSource.hashCode() and 0x7fffffff) % CoverPalettes.size)
     val palette = CoverPalettes[index]
-    val shape = RoundedCornerShape(topStart = 3.dp, topEnd = 8.dp, bottomEnd = 8.dp, bottomStart = 3.dp)
-    val initial = remember(title) {
-        val t = title.trim()
-        val year = Regex("^(\\d{4})\\b").find(t)?.groupValues?.get(1)
-        year ?: run {
-            val ch = t.firstOrNull { it.code in 0x4E00..0x9FFF } ?: t.firstOrNull { it.isLetterOrDigit() }
-            ch?.toString() ?: "文"
-        }
-    }
-    val initialSize = if (initial.length > 1) 13.sp else 22.sp
-
+    val shape = RoundedCornerShape(percent = 24)
     Box(
         modifier = modifier
             .shadow(elevation = 2.dp, shape = shape, clip = false)
             .clip(shape)
             .background(Brush.linearGradient(listOf(palette.top, palette.bottom)))
-            .border(0.7.dp, Color.Black.copy(alpha = 0.07f), shape),
+            .border(0.7.dp, Color.Black.copy(alpha = 0.08f), shape),
     ) {
-        // 书脊高光与压痕
-        Box(
-            Modifier
-                .fillMaxHeight()
-                .width(3.dp)
-                .background(Color.White.copy(alpha = 0.22f))
-        )
-        Box(
-            Modifier
-                .fillMaxHeight()
-                .padding(start = 3.dp)
-                .width(1.dp)
-                .background(palette.ink.copy(alpha = 0.10f))
-        )
-        Column(
-            modifier = Modifier.fillMaxSize().padding(start = 9.dp, end = 7.dp, top = 9.dp, bottom = 8.dp),
-        ) {
-            Box(
-                Modifier
-                    .width(12.dp)
-                    .height(3.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(palette.accent)
+        Canvas(Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val left = w * 0.215f
+            val right = w * 0.785f
+            val top = h * 0.155f
+            val bottom = h * 0.845f
+            val corner = w * 0.085f
+            val fold = minOf(w * 0.18f, h * 0.15f)
+
+            fun paperPath(dx: Float, dy: Float) = Path().apply {
+                moveTo(left + dx + corner, top + dy)
+                lineTo(right + dx - fold, top + dy)
+                lineTo(right + dx, top + dy + fold)
+                lineTo(right + dx, bottom + dy - corner)
+                arcTo(
+                    Rect(right + dx - corner * 2, bottom + dy - corner * 2, right + dx, bottom + dy),
+                    0f, 90f, false,
+                )
+                lineTo(left + dx + corner, bottom + dy)
+                arcTo(
+                    Rect(left + dx, bottom + dy - corner * 2, left + dx + corner * 2, bottom + dy),
+                    90f, 90f, false,
+                )
+                lineTo(left + dx, top + dy + corner)
+                arcTo(
+                    Rect(left + dx, top + dy, left + dx + corner * 2, top + dy + corner * 2),
+                    180f, 90f, false,
+                )
+                close()
+            }
+
+            // 纸页投影与本体：浅色底板上也能看清边界
+            drawPath(paperPath(w * 0.014f, h * 0.022f), Color.Black.copy(alpha = 0.10f))
+            drawPath(paperPath(0f, 0f), palette.paper)
+            drawPath(paperPath(0f, 0f), Color.Black.copy(alpha = 0.07f), style = Stroke(width = w * 0.012f))
+
+            // 折角：斜切掉的角上叠一层深一档的纸色
+            val foldPath = Path().apply {
+                moveTo(right - fold, top)
+                lineTo(right, top + fold)
+                lineTo(right - fold, top + fold)
+                close()
+            }
+            drawPath(foldPath, palette.fold)
+
+            // 文字线：第二行是琥珀色标记线
+            val lineLeft = left + (right - left) * 0.18f
+            val innerWidth = (right - left) * 0.64f
+            val lineHeight = h * 0.052f
+            val lineRadius = CornerRadius(lineHeight / 2f, lineHeight / 2f)
+            drawRoundRect(
+                color = palette.line,
+                topLeft = Offset(lineLeft, top + (bottom - top) * 0.32f),
+                size = Size(innerWidth * 0.80f, lineHeight),
+                cornerRadius = lineRadius,
             )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = initial,
-                color = palette.ink,
-                fontSize = initialSize,
-                lineHeight = 24.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = if (initial.length > 1) 0.3.sp else 0.sp,
-                maxLines = 1,
+            drawRoundRect(
+                color = palette.accent,
+                topLeft = Offset(lineLeft, top + (bottom - top) * 0.51f),
+                size = Size(innerWidth * 0.94f, lineHeight * 1.12f),
+                cornerRadius = CornerRadius(lineHeight * 0.56f, lineHeight * 0.56f),
             )
-            Spacer(Modifier.weight(1f))
-            Box(
-                Modifier
-                    .fillMaxWidth(0.85f)
-                    .height(2.dp)
-                    .clip(RoundedCornerShape(1.dp))
-                    .background(palette.ink.copy(alpha = 0.32f))
-            )
-            Spacer(Modifier.height(3.dp))
-            Box(
-                Modifier
-                    .fillMaxWidth(0.55f)
-                    .height(2.dp)
-                    .clip(RoundedCornerShape(1.dp))
-                    .background(palette.ink.copy(alpha = 0.2f))
+            drawRoundRect(
+                color = palette.line.copy(alpha = 0.85f),
+                topLeft = Offset(lineLeft, top + (bottom - top) * 0.70f),
+                size = Size(innerWidth * 0.58f, lineHeight),
+                cornerRadius = lineRadius,
             )
         }
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun DocCard(
-    doc: DocEntry,
-    progress: DocProgress?,
-    noteCount: Int,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit = {},
-    onMoreClick: () -> Unit = {},
-) {
-    val hasProgress = progress != null && progress.ratio > 0.01f
-    val ratio = if (hasProgress) progress.ratio else 0f
-    val folderLabel = remember(doc.path) {
-        val parent = doc.path.substringBeforeLast('/', "")
-        if (parent.isEmpty()) "HTML 文档" else parent
-    }
-
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
-        shadowElevation = 0.dp,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-                .padding(start = 13.dp, end = 8.dp, top = 13.dp, bottom = 13.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            BookCover(
-                title = doc.display,
-                path = doc.path,
-                modifier = Modifier.width(50.dp).height(68.dp),
-            )
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = doc.display,
-                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp, lineHeight = 21.sp),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    text = if (hasProgress && !progress?.headingText.isNullOrBlank()) {
-                        progress!!.headingText!!
-                    } else {
-                        folderLabel
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(9.dp))
-                SlimProgressBar(
-                    progress = ratio,
-                    height = 3.dp,
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f),
-                )
-                Spacer(Modifier.height(5.dp))
-                Text(
-                    text = buildString {
-                        append(if (hasProgress) "已读 ${(ratio * 100).roundToInt()}%" else "未读")
-                        if (noteCount > 0) append("  ·  ").append(noteCount).append(" 条标注")
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (hasProgress) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(Modifier.width(4.dp))
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onMoreClick),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.Filled.MoreVert,
-                    contentDescription = "更多操作",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun EmptyHint(
+internal fun EmptyHint(
     title: String,
     desc: String,
     actionLabel: String,
     onAction: () -> Unit,
+    icon: ImageVector = Icons.AutoMirrored.Filled.List,
 ) {
     Column(
         Modifier.fillMaxSize().padding(32.dp),
@@ -1016,7 +1692,7 @@ private fun EmptyHint(
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                Icons.AutoMirrored.Filled.List,
+                icon,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(30.dp),

@@ -117,7 +117,7 @@ import java.util.Locale
 internal val OutlineWidth = 300.dp
 
 /** 窗口宽度到这个值就走双栏。Material 的 Expanded 断点是 840，这里放宽以免误差导致不触发 */
-private const val DualPaneMinWidthDp = 720
+internal const val DualPaneMinWidthDp = 720
 
 private const val BRIDGE_NAME = "ReaderBridge"
 
@@ -136,6 +136,8 @@ fun ReaderScreen(
     vm: ReaderViewModel,
     onBack: () -> Unit,
     onOpenDoc: (String) -> Unit,
+    focusAnnotationId: Long? = null,
+    onFocusHandled: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -239,6 +241,18 @@ fun ReaderScreen(
         if (!state.pageReady) return@LaunchedEffect
         val json = annotationsToJson(state.annotations)
         webView.evaluateJavascript("window.__reader && __reader.setAnnotations($json)", null)
+    }
+
+    // 从标注页点「查看原文」进入时，等标注渲染后定位到那一条（脚本会短暂闪烁提示）
+    LaunchedEffect(state.pageReady, state.annotations, focusAnnotationId) {
+        val target = focusAnnotationId ?: return@LaunchedEffect
+        if (!state.pageReady) return@LaunchedEffect
+        if (state.annotations.none { it.id == target }) return@LaunchedEffect
+        webView.evaluateJavascript(
+            "window.__reader && __reader.scrollToAnnotation($target)",
+            null,
+        )
+        onFocusHandled()
     }
 
     LaunchedEffect(vm.textZoom) {
@@ -489,7 +503,7 @@ fun ReaderScreen(
             onSaveToFile = {
                 val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.getDefault()).format(Date())
                 val safeName = doc.display.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(60)
-                saveMarkdownLauncher.launch("$safeName-标注-$stamp.md")
+                saveMarkdownLauncher.launch("$safeName-笔记-$stamp.md")
             },
             onShare = {
                 shareMarkdown(context, doc, state.annotations)
@@ -583,7 +597,7 @@ internal fun ReaderTopBar(
             IconButton(onClick = onAnnotations) {
                 Icon(
                     Icons.Filled.Edit,
-                    contentDescription = "标注",
+                    contentDescription = "笔记",
                     tint = iconTint,
                     modifier = Modifier.size(20.dp),
                 )
@@ -904,7 +918,7 @@ internal fun SelectionBar(
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             ) {
                 Text(
-                    text = "笔记",
+                    text = "感悟",
                     style = MaterialTheme.typography.labelLarge.copy(
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -932,7 +946,7 @@ internal fun SelectionBar(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun NoteEditorSheet(
+internal fun NoteEditorSheet(
     annotation: AnnotationEntity,
     onDismiss: () -> Unit,
     onSave: (String, Int) -> Unit,
@@ -953,7 +967,7 @@ private fun NoteEditorSheet(
                 .padding(horizontal = 22.dp)
                 .padding(bottom = 24.dp)
         ) {
-            Text("标注", style = MaterialTheme.typography.titleMedium)
+            Text("笔记", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(12.dp))
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainer,
@@ -1010,7 +1024,7 @@ private fun NoteEditorSheet(
                 value = text,
                 onValueChange = { text = it },
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("笔记") },
+                label = { Text("感悟") },
                 shape = RoundedCornerShape(14.dp),
                 minLines = 3,
             )
@@ -1034,8 +1048,8 @@ private fun NoteEditorSheet(
             onDismissRequest = { confirmDelete = false },
             containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
             shape = RoundedCornerShape(24.dp),
-            title = { Text("删除这条标注？") },
-            text = { Text("这条高亮和笔记都会被删除，删除后无法恢复。") },
+            title = { Text("删除这条笔记？") },
+            text = { Text("这条笔记的原文高亮和感悟都会被删除，删除后无法恢复。") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDelete = false
@@ -1126,7 +1140,7 @@ private fun AnnotationListSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "标注 ${annotations.size}",
+                    text = "笔记 ${annotations.size}",
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.weight(1f),
                 )
@@ -1140,7 +1154,7 @@ private fun AnnotationListSheet(
 
             if (annotations.isEmpty()) {
                 Text(
-                    text = "长按选择正文文字，就能加高亮和笔记",
+                    text = "长按选择正文文字，就能高亮并写下感悟",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(22.dp),
@@ -1182,7 +1196,7 @@ private fun AnnotationListSheet(
                             IconButton(onClick = { onEdit(annotation) }) {
                                 Icon(
                                     Icons.Filled.Edit,
-                                    contentDescription = "编辑标注",
+                                    contentDescription = "编辑笔记",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
@@ -1212,16 +1226,16 @@ internal fun buildAnnotationsMarkdown(
     val exportedAt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date())
     val colorNames = listOf("黄", "绿", "蓝", "粉")
     return buildString {
-        append("# 《").append(docTitle).append("》阅读标注\n\n")
+        append("# 《").append(docTitle).append("》阅读笔记\n\n")
         append("- 导出时间：").append(exportedAt).append('\n')
-        append("- 标注数量：").append(annotations.size).append(" 条\n\n")
+        append("- 笔记数量：").append(annotations.size).append(" 条\n\n")
         append("---\n\n")
         annotations.forEachIndexed { index, a ->
-            append("## ").append(index + 1).append(". ").append(colorNames.getOrElse(a.color) { "黄" }).append("色标注\n\n")
+            append("## ").append(index + 1).append(". ").append(colorNames.getOrElse(a.color) { "黄" }).append("色笔记\n\n")
             val quoted = a.quote.trim().lines().joinToString("\n") { "> $it" }
             append(quoted).append("\n\n")
             if (a.note.isNotBlank()) {
-                append("**笔记**：").append(a.note.trim()).append("\n\n")
+                append("**感悟**：").append(a.note.trim()).append("\n\n")
             }
         }
     }
@@ -1238,7 +1252,7 @@ private fun shareMarkdown(
         putExtra(Intent.EXTRA_SUBJECT, doc.display)
         putExtra(Intent.EXTRA_TEXT, md)
     }
-    context.startActivity(Intent.createChooser(intent, "分享标注"))
+    context.startActivity(Intent.createChooser(intent, "分享笔记"))
 }
 
 private fun annotationsToJson(annotations: List<AnnotationEntity>): String {

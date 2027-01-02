@@ -7,6 +7,7 @@ import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.htmlreader.data.AnnotationEntity
@@ -39,6 +40,10 @@ class ReaderViewModel(app: Application) : AndroidViewModel(app) {
     var annotationCounts by mutableStateOf<Map<String, Int>>(emptyMap())
         private set
 
+    /** 全部标注，标注页按文档聚合展示 */
+    var allAnnotations by mutableStateOf<List<AnnotationEntity>>(emptyList())
+        private set
+
     /** 正文字号百分比，WebView 的 textZoom */
     var textZoom by mutableStateOf(prefs.getInt(KEY_ZOOM, 100))
         private set
@@ -59,8 +64,27 @@ class ReaderViewModel(app: Application) : AndroidViewModel(app) {
     )
         private set
 
+    /** 书库展示方式：图标视图 / 文件列表视图，选择持久化 */
+    var libraryView by mutableStateOf(
+        prefs.getString(KEY_LIBRARY_VIEW, null)
+            ?.let { saved -> runCatching { LibraryView.valueOf(saved) }.getOrNull() }
+            ?: LibraryView.ICON
+    )
+        private set
+
+    /** 当前书库是否拥有可持久化的写权限（删除原文件需要） */
+    var folderCanWrite by mutableStateOf(true)
+        private set
+
+    /** 是否安装了微信（用于显示「分享到微信」入口） */
+    var wechatInstalled by mutableStateOf(DocFileActions.isWeChatInstalled(app))
+        private set
+
     /** path → 上次落库时间，用来做写入节流 */
     private val lastSavedAt = HashMap<String, Long>()
+
+    /** 刚删除的 path：避免并发中的旧扫描结果把已删条目重新加回来（仅在主线程读写） */
+    private val deletedPaths = HashSet<String>()
 
     init {
         viewModelScope.launch {
@@ -75,9 +99,16 @@ class ReaderViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
 
+        viewModelScope.launch {
+            dao.allAnnotationsFlow().collect { list ->
+                allAnnotations = list
+            }
+        }
+
         // 恢复上次授权的目录；takePersistableUriPermission 之后重启依然可读
         prefs.getString(KEY_FOLDER, null)?.let { saved ->
             folderUri = saved
+            refreshFolderWriteState()
             loadCachedThenScan(Uri.parse(saved))
         }
     }
@@ -89,14 +120,35 @@ class ReaderViewModel(app: Application) : AndroidViewModel(app) {
         try {
             resolver.takePersistableUriPermission(
                 uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
             )
         } catch (e: SecurityException) {
-            // 个别 ROM 不返回持久权限，本次会话内仍可读，只是重启后要重选
+            // 部分提供方只授予读权限；降级持久化读权限，本次会话内仍可尝试写操作
+            try {
+                resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: SecurityException) {
+                // 本次会话内临时权限仍有效
+            }
         }
         prefs.edit().putString(KEY_FOLDER, uri.toString()).apply()
         folderUri = uri.toString()
+        deletedPaths.clear()
+        refreshFolderWriteState()
         loadCachedThenScan(uri)
+    }
+
+    fun refreshFolderWriteState() {
+        folderCanWrite = computeFolderWriteState()
+        wechatInstalled = DocFileActions.isWeChatInstalled(getApplication())
+    }
+
+    private fun computeFolderWriteState(): Boolean {
+        val saved = folderUri ?: return false
+        val uri = Uri.parse(saved)
+        val resolver = getApplication<Application>().contentResolver
+        val persisted = resolver.persistedUriPermissions.firstOrNull { it.uri == uri }
+        // 没有持久化记录时可能是会话内临时授权，直接允许尝试，失败时再给出精确提示
+        return persisted?.isWritePermission ?: true
     }
 
     fun rescan() {
@@ -131,14 +183,15 @@ class ReaderViewModel(app: Application) : AndroidViewModel(app) {
                 runCatching { DocScanner.scan(getApplication(), uri) }
                     .getOrElse { emptyList() }
             }
-            // 扫描期间用户切换了文件夹，丢弃过期结果
+            // 扫描期间用户切换了文件夹，丢弃过期结果；刚删除的文件也不回填
             if (folderUri == folder) {
-                docs = result
+                val alive = result.filterNot { it.path in deletedPaths }
+                docs = alive
                 withContext(Dispatchers.IO) {
                     runCatching {
                         dao.replaceCachedDocs(
                             folder,
-                            result.map { CachedDoc(folder, it.path, it.name, it.title) },
+                            alive.map { CachedDoc(folder, it.path, it.name, it.title) },
                         )
                     }
                 }
@@ -152,6 +205,72 @@ class ReaderViewModel(app: Application) : AndroidViewModel(app) {
     fun useSort(next: LibrarySort) {
         sort = next
         prefs.edit().putString(KEY_SORT, next.name).apply()
+    }
+
+    fun useLibraryView(next: LibraryView) {
+        libraryView = next
+        prefs.edit().putString(KEY_LIBRARY_VIEW, next.name).apply()
+    }
+
+    /** 删除书库中的 HTML 原文件；只有删除成功（或原文件已不存在）才清理本地记录 */
+    fun deleteDoc(doc: DocEntry) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                DocFileActions.delete(getApplication(), doc)
+            }
+            when (result.status) {
+                DocFileActions.DeleteStatus.DELETED,
+                DocFileActions.DeleteStatus.ALREADY_MISSING -> {
+                    deletedPaths.add(doc.path)
+                    lastSavedAt.remove(doc.path)
+                    val remaining = docs.filterNot { it.path == doc.path }
+                    docs = remaining
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            dao.deleteProgressOf(doc.path)
+                            dao.deleteAnnotationsOf(doc.path)
+                            dao.deleteCachedDoc(doc.rootUri.toString(), doc.path)
+                        }
+                    }
+                    notice = if (result.status == DocFileActions.DeleteStatus.DELETED) {
+                        "已删除原文件：${doc.name}"
+                    } else {
+                        "原文件已不存在，已从书库移除"
+                    }
+                }
+
+                DocFileActions.DeleteStatus.NO_WRITE_PERMISSION -> {
+                    refreshFolderWriteState()
+                    notice = "删除失败：当前目录只有读取权限，请点「更多 → 开启写入权限」后重试"
+                }
+
+                DocFileActions.DeleteStatus.FAILED -> {
+                    refreshFolderWriteState()
+                    notice = "删除失败：${result.reason ?: "文件未被移除"}，可尝试重新授权文件夹"
+                }
+            }
+        }
+    }
+
+    /** 生成可通过 FileProvider 安全分享的缓存副本 URI */
+    suspend fun prepareShareUri(doc: DocEntry): Uri? {
+        val result = withContext(Dispatchers.IO) {
+            runCatching {
+                val file = DocFileActions.stageForShare(getApplication(), doc)
+                FileProvider.getUriForFile(
+                    getApplication(),
+                    "${getApplication<Application>().packageName}.fileprovider",
+                    file,
+                )
+            }
+        }
+        return result.fold(
+            onSuccess = { it },
+            onFailure = {
+                notice = "准备分享文件失败：${it.message ?: "无法读取原文件"}"
+                null
+            },
+        )
     }
 
     /**
@@ -205,7 +324,7 @@ class ReaderViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         notice = result.fold(
-            onSuccess = { (p, a) -> "已备份：$p 篇进度、$a 条标注" },
+            onSuccess = { (p, a) -> "已备份：$p 篇进度、$a 条笔记" },
             onFailure = { "备份失败：${it.message ?: "无法写入文件"}" },
         )
     }
@@ -237,7 +356,7 @@ class ReaderViewModel(app: Application) : AndroidViewModel(app) {
                     "备份已导入：没有新增内容（本地数据均为最新）"
                 } else {
                     buildString {
-                        append("已恢复：新增 ").append(a).append(" 条标注、更新 ").append(p).append(" 篇进度")
+                        append("已恢复：新增 ").append(a).append(" 条笔记、更新 ").append(p).append(" 篇进度")
                         if (p < totalP) append("（其余较旧进度已跳过）")
                     }
                 }
@@ -343,5 +462,6 @@ class ReaderViewModel(app: Application) : AndroidViewModel(app) {
         const val KEY_ZOOM = "text_zoom"
         const val KEY_THEME = "reader_theme"
         const val KEY_SORT = "library_sort"
+        const val KEY_LIBRARY_VIEW = "library_view"
     }
 }

@@ -25,6 +25,8 @@ data class DocEntry(
     val path: String,
     val title: String,
     val rootUri: Uri,
+    val sizeBytes: Long = 0L,
+    val lastModified: Long = 0L,
 ) {
     val display: String
         get() = title.ifBlank { name.substringBeforeLast('.') }
@@ -44,6 +46,18 @@ data class DocEntry(
 enum class LibrarySort(val label: String) {
     RECENT("最近阅读"),
     NAME("按名称"),
+}
+
+/** 书库视图方式：图标视图（封面栅格）或文件列表视图 */
+enum class LibraryView(val label: String) {
+    ICON("图标视图"),
+    LIST("文件列表视图"),
+}
+
+/** 顶层页面：书库与笔记共用顶部胶囊分段切换 */
+enum class AppSection(val label: String) {
+    LIBRARY("书库"),
+    ANNOTATIONS("笔记"),
 }
 
 /** 大纲节点 */

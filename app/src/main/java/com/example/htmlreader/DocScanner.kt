@@ -55,6 +55,8 @@ object DocScanner {
                             path = path,
                             title = readTitle(context, child.uri).orEmpty(),
                             rootUri = rootUri,
+                            sizeBytes = runCatching { child.length() }.getOrDefault(0L),
+                            lastModified = runCatching { child.lastModified() }.getOrDefault(0L),
                         )
                     )
                 }

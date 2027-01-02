@@ -17,6 +17,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
@@ -42,6 +43,13 @@ private fun ReaderApp(vm: ReaderViewModel = viewModel()) {
     // 保存路径和根目录 URI，进程被回收重建、折叠配置恢复后仍能回到正在读的那篇文档
     var openedPath by rememberSaveable { mutableStateOf<String?>(null) }
     var openedRoot by rememberSaveable { mutableStateOf<String?>(null) }
+
+    // 顶层页面（书库 / 标注）与「从标注页进入时定位哪条标注」
+    var sectionName by rememberSaveable { mutableStateOf(AppSection.LIBRARY.name) }
+    val section = runCatching { AppSection.valueOf(sectionName) }.getOrDefault(AppSection.LIBRARY)
+    var pendingAnnotationId by rememberSaveable { mutableStateOf(-1L) }
+    // 切换页签或进入阅读时保留各页面的滚动位置、搜索词和选中项
+    val pageStates = rememberSaveableStateHolder()
 
     val current = openedPath?.let { p ->
         // 书库列表里能查到就用最新的标题；查不到（例如文档内链跳到列表外的文件）再兜底构造
@@ -80,20 +88,42 @@ private fun ReaderApp(vm: ReaderViewModel = viewModel()) {
             }
 
             if (current == null) {
-                LibraryScreen(
-                    vm = vm,
-                    onPickFolder = { pickFolder.launch(null) },
-                    onOpen = { doc ->
-                        openedPath = doc.path
-                        openedRoot = doc.rootUri.toString()
-                    },
-                )
+                pageStates.SaveableStateProvider(section.name) {
+                    when (section) {
+                        AppSection.LIBRARY -> LibraryScreen(
+                            vm = vm,
+                            section = section,
+                            onSectionChange = { sectionName = it.name },
+                            onPickFolder = { pickFolder.launch(vm.folderUri?.let(Uri::parse)) },
+                            onOpen = { doc ->
+                                pendingAnnotationId = -1L
+                                openedPath = doc.path
+                                openedRoot = doc.rootUri.toString()
+                            },
+                        )
+
+                        AppSection.ANNOTATIONS -> AnnotationScreen(
+                            vm = vm,
+                            section = section,
+                            onSectionChange = { sectionName = it.name },
+                            onOpenAnnotation = { doc, annotationId ->
+                                pendingAnnotationId = annotationId
+                                openedPath = doc.path
+                                openedRoot = doc.rootUri.toString()
+                            },
+                        )
+                    }
+                }
             } else {
                 ReaderScreen(
                     doc = current,
                     vm = vm,
-                    onBack = { openedPath = null },
+                    onBack = {
+                        pendingAnnotationId = -1L
+                        openedPath = null
+                    },
                     onOpenDoc = { relPath ->
+                        pendingAnnotationId = -1L
                         val rootStr = current.rootUri.toString()
                         val target = vm.docs.firstOrNull {
                             it.path == relPath && it.rootUri.toString() == rootStr
@@ -105,6 +135,8 @@ private fun ReaderApp(vm: ReaderViewModel = viewModel()) {
                         )
                         openedPath = target.path
                     },
+                    focusAnnotationId = pendingAnnotationId.takeIf { it > 0L },
+                    onFocusHandled = { pendingAnnotationId = -1L },
                 )
             }
         }

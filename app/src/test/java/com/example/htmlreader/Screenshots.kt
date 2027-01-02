@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.sp
 import app.cash.paparazzi.DeviceConfig
 import app.cash.paparazzi.Paparazzi
 import com.android.resources.Density
+import com.example.htmlreader.data.AnnotationEntity
 import com.example.htmlreader.data.DocProgress
 import org.junit.Rule
 import org.junit.Test
@@ -44,20 +45,20 @@ import org.junit.Test
  * README 用的界面截图：用 Paparazzi 离屏渲染真实的 Compose 组件。
  * 书库页、阅读页顶栏、大纲栏、搜索栏、选区取色条都直接复用线上组件；
  * 正文区由 WebView 承载，离屏环境无法渲染，这里用 Compose 排版模拟
- * HTML 报告的呈现（含进度、标注、搜索高亮等状态）。
+ * HTML 报告的呈现（含进度、笔记、搜索高亮等状态）。
  * ------------------------------------------------------------------ */
 
 private fun sampleDocs(): List<DocEntry> {
     val root = Uri.parse("content://com.android.externalstorage.documents/tree/primary%3ADocuments")
     return listOf(
-        DocEntry("2025 年度技术报告.html", "2025 年度技术报告.html", "2025 年度技术报告", root),
-        DocEntry("折叠屏适配指南.html", "设计/折叠屏适配指南.html", "折叠屏适配指南", root),
-        DocEntry("移动端文档阅读体验研究.html", "研究/移动端文档阅读体验研究.html", "移动端文档阅读体验研究", root),
-        DocEntry("离线同步方案评审.html", "方案/离线同步方案评审.html", "离线同步方案评审", root),
-        DocEntry("性能优化月度总结.html", "总结/性能优化月度总结.html", "性能优化月度总结", root),
-        DocEntry("接口设计规范 v2.html", "规范/接口设计规范 v2.html", "接口设计规范 v2", root),
-        DocEntry("产品路线图 2026.html", "规划/产品路线图 2026.html", "产品路线图 2026", root),
-        DocEntry("阅读器设计评审记录.html", "设计/阅读器设计评审记录.html", "阅读器设计评审记录", root),
+        DocEntry("2025 年度技术报告.html", "2025 年度技术报告.html", "2025 年度技术报告", root, 386_240, 1_766_500_000_000L),
+        DocEntry("折叠屏适配指南.html", "设计/折叠屏适配指南.html", "折叠屏适配指南", root, 128_400, 1_766_400_000_000L),
+        DocEntry("移动端文档阅读体验研究.html", "研究/移动端文档阅读体验研究.html", "移动端文档阅读体验研究", root, 642_100, 1_766_300_000_000L),
+        DocEntry("离线同步方案评审.html", "方案/离线同步方案评审.html", "离线同步方案评审", root, 94_720, 1_766_200_000_000L),
+        DocEntry("性能优化月度总结.html", "总结/性能优化月度总结.html", "性能优化月度总结", root, 213_800, 1_766_100_000_000L),
+        DocEntry("接口设计规范 v2.html", "规范/接口设计规范 v2.html", "接口设计规范 v2", root, 158_200, 1_766_000_000_000L),
+        DocEntry("产品路线图 2026.html", "规划/产品路线图 2026.html", "产品路线图 2026", root, 76_500, 1_765_900_000_000L),
+        DocEntry("阅读器设计评审记录.html", "设计/阅读器设计评审记录.html", "阅读器设计评审记录", root, 301_400, 1_765_800_000_000L),
     )
 }
 
@@ -80,8 +81,121 @@ private fun sampleCounts(): Map<String, Int> = mapOf(
     "规划/产品路线图 2026.html" to 2,
 )
 
+private fun sampleAnnotations(): List<AnnotationEntity> = listOf(
+    AnnotationEntity(
+        id = 1,
+        docPath = "2025 年度技术报告.html",
+        quote = "把最慢的渲染路径交给独立的合成线程，是这一代架构最重要的取舍。",
+        prefix = "",
+        suffix = "",
+        start = 120,
+        color = 0,
+        note = "和之前读到的「减少主线程阻塞」是同一件事，下次评审可以拿这句话当切入角度。",
+        createdAt = 1_766_500_000_000L,
+    ),
+    AnnotationEntity(
+        id = 2,
+        docPath = "2025 年度技术报告.html",
+        quote = "所有缓存都必须有明确的失效策略，否则它只是把问题延迟暴露出来。",
+        prefix = "",
+        suffix = "",
+        start = 480,
+        color = 2,
+        note = "",
+        createdAt = 1_766_450_000_000L,
+    ),
+    AnnotationEntity(
+        id = 3,
+        docPath = "2025 年度技术报告.html",
+        quote = "性能优化不是把某个数字压到最低，而是把资源用在用户真正感知得到的地方。",
+        prefix = "",
+        suffix = "",
+        start = 960,
+        color = 1,
+        note = "记下来提醒自己：别为了基准测试牺牲使用手感。",
+        createdAt = 1_766_400_000_000L,
+    ),
+    AnnotationEntity(
+        id = 4,
+        docPath = "设计/折叠屏适配指南.html",
+        quote = "折叠屏的适配关键不是两套布局，而是同一份状态在不同宽度下的自然延续。",
+        prefix = "",
+        suffix = "",
+        start = 60,
+        color = 2,
+        note = "正好对应这次做笔记页的思路：折叠时列表到详情，展开后变成左右双栏，状态不能丢。",
+        createdAt = 1_766_350_000_000L,
+    ),
+    AnnotationEntity(
+        id = 5,
+        docPath = "设计/折叠屏适配指南.html",
+        quote = "断点应该由内容决定，而不是由设备型号决定。",
+        prefix = "",
+        suffix = "",
+        start = 340,
+        color = 0,
+        note = "",
+        createdAt = 1_766_300_000_000L,
+    ),
+    AnnotationEntity(
+        id = 6,
+        docPath = "研究/移动端文档阅读体验研究.html",
+        quote = "读者回看笔记时，最想知道的是「这句话当时为什么打动我」。",
+        prefix = "",
+        suffix = "",
+        start = 210,
+        color = 3,
+        note = "所以感悟和原文必须放在同一张卡片里，而不是分成两个列表。",
+        createdAt = 1_766_250_000_000L,
+    ),
+)
+
 @Composable
-private fun LibraryPreview(dark: Boolean = false) {
+private fun AnnotationPreview(
+    dark: Boolean = false,
+    dual: Boolean = false,
+    selectedPath: String? = null,
+    empty: Boolean = false,
+    onlyWithNote: Boolean = false,
+    colorFilter: Int = -1,
+) {
+    val docs = sampleDocs()
+    val annotations = if (empty) emptyList() else sampleAnnotations()
+    val groups = remember(annotations, docs) { groupAnnotationsByDoc(annotations, docs) }
+    HtmlReaderTheme(dark = dark) {
+        Surface {
+            AnnotationContent(
+                groups = groups,
+                section = AppSection.ANNOTATIONS,
+                onSectionChange = {},
+                hasFolder = true,
+                scanning = false,
+                dual = dual,
+                selectedPath = selectedPath,
+                onSelectDoc = {},
+                query = "",
+                onQueryChange = {},
+                searchOpen = false,
+                onSearchOpenChange = {},
+                onlyWithNote = onlyWithNote,
+                onOnlyWithNoteChange = {},
+                colorFilter = colorFilter,
+                onColorFilterChange = {},
+                onOpenAnnotation = { _, _ -> },
+                onEditAnnotation = {},
+                onDeleteAnnotation = {},
+                onBackFromDetail = {},
+                onBackToLibrary = {},
+            )
+        }
+    }
+}
+
+@Composable
+private fun LibraryPreview(
+    dark: Boolean = false,
+    viewMode: LibraryView = LibraryView.ICON,
+) {
     HtmlReaderTheme(dark = dark) {
         Surface {
             LibraryContent(
@@ -98,6 +212,7 @@ private fun LibraryPreview(dark: Boolean = false) {
                 onPickFolder = {},
                 onRefresh = {},
                 onOpen = {},
+                viewMode = viewMode,
             )
         }
     }
@@ -266,7 +381,7 @@ private fun ArticleBody(
             listOf(
                 "书库：SAF 授权目录，递归扫描 .html 文件",
                 "大纲：注入脚本提取 h1–h4，双栏实时高亮",
-                "标注：四色高亮与笔记，支持导出 Markdown",
+                "笔记：原文高亮与个人感悟，支持导出 Markdown",
             ).forEach { item ->
                 Row(Modifier.padding(vertical = 3.dp)) {
                     Text("•", fontSize = 14.sp, color = c.muted, modifier = Modifier.width(14.dp))
@@ -314,7 +429,7 @@ private fun ArticleBody(
             listOf(
                 "首屏加载" to "320 ms",
                 "折叠切换" to "无重建、无闪烁",
-                "标注定位" to "±0 字偏移",
+                "笔记定位" to "±0 字偏移",
             ).forEach { (k, v) ->
                 Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                     Text(k, fontSize = 13.sp, color = c.ink, modifier = Modifier.weight(1f))
@@ -466,6 +581,11 @@ class FoldScreenshots {
     }
 
     @Test
+    fun libraryListFold() {
+        paparazzi.snapshot { LibraryPreview(viewMode = LibraryView.LIST) }
+    }
+
+    @Test
     fun readerFold() {
         paparazzi.snapshot { ReaderPreview(dual = true) }
     }
@@ -478,6 +598,16 @@ class FoldScreenshots {
     @Test
     fun darkFold() {
         paparazzi.snapshot { ReaderPreview(dual = true, dark = true) }
+    }
+
+    @Test
+    fun annotationsFold() {
+        paparazzi.snapshot { AnnotationPreview(dual = true) }
+    }
+
+    @Test
+    fun annotationsDarkFold() {
+        paparazzi.snapshot { AnnotationPreview(dual = true, dark = true) }
     }
 }
 
@@ -500,6 +630,11 @@ class PhoneScreenshots {
     }
 
     @Test
+    fun libraryListPhone() {
+        paparazzi.snapshot { LibraryPreview(viewMode = LibraryView.LIST) }
+    }
+
+    @Test
     fun readerPhone() {
         paparazzi.snapshot { ReaderPreview(dual = false) }
     }
@@ -507,5 +642,22 @@ class PhoneScreenshots {
     @Test
     fun selectionPhone() {
         paparazzi.snapshot { ReaderPreview(dual = false, selected = true) }
+    }
+
+    @Test
+    fun annotationsListPhone() {
+        paparazzi.snapshot { AnnotationPreview(dual = false) }
+    }
+
+    @Test
+    fun annotationsDetailPhone() {
+        paparazzi.snapshot {
+            AnnotationPreview(dual = false, selectedPath = "2025 年度技术报告.html")
+        }
+    }
+
+    @Test
+    fun annotationsEmptyPhone() {
+        paparazzi.snapshot { AnnotationPreview(dual = false, empty = true) }
     }
 }
